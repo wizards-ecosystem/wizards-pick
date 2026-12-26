@@ -3,21 +3,8 @@
 Releases are built from a GitHub release and published to PyPI with OpenID Connect. The workflow
 does not use a long-lived PyPI token.
 
-## One-time PyPI setup
-
-Before the first release, create a pending trusted publisher on PyPI with these values:
-
-| Field | Value |
-|---|---|
-| PyPI project name | `wizards-pick` |
-| GitHub owner | `wizards-ecosystem` |
-| GitHub repository | `wizards-pick` |
-| Workflow | `publish.yml` |
-| Environment | `pypi` |
-
-Create a GitHub environment named `pypi`. Add protection rules if the project needs a second
-release approval. The package name was unregistered when checked on 2026-09-05; confirm it again
-immediately before the first release.
+PyPI trusts the `publish.yml` workflow in `wizards-ecosystem/wizards-pick` through the GitHub
+environment `pypi`. Renaming any of them breaks publishing until the trusted publisher is updated.
 
 ## Release checklist
 

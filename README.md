@@ -5,15 +5,14 @@
   </picture>
 </h1>
 
-A terminal assistant for authorized security testing, with local inference by default.
+Pick is a terminal assistant for one operator on an authorized security test: a local model
+proposes the next command, you choose how it runs, and the session exports as a Markdown report.
 
-**Status: Working, public.** Version 0.2.0 is the current release.
+**Status: feature-complete, maintenance only.** See [scope and maintenance](#scope-and-maintenance).
 
 [![CI](https://github.com/wizards-ecosystem/wizards-pick/actions/workflows/ci.yml/badge.svg)](https://github.com/wizards-ecosystem/wizards-pick/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.11%2B-285e63)](https://github.com/wizards-ecosystem/wizards-pick/blob/main/pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-272522)](https://github.com/wizards-ecosystem/wizards-pick/blob/main/LICENSE)
-
-
 
 > [!WARNING]
 > Pick proposes and can execute shell commands. Use it only on systems you own or have
@@ -42,64 +41,66 @@ bounded output excerpts.
 
 ## Execution model
 
-Pick is intentionally lean. It does not include a scope matcher, command denylist, sandbox,
-approval service, or output redaction. Commands are passed to the host shell as written. Operators
-who need those controls should provide them through the account, container, virtual machine,
-network, and engagement process used to run Pick.
-
 | Mode | Behavior |
 |---|---|
 | `manual` | Default. The model proposes commands; the operator runs them elsewhere and can paste the output back. |
 | `assisted` | Pick asks once before executing a proposal. |
 | `automated` | Pick executes parsed model proposals without confirmation, including proposals influenced by captured target output. |
 
-`/exec` always executes the supplied command, independent of the current mode. The default
-wall-clock timeout is 300 seconds, and combined captured output is limited to 1,000,000 bytes. Pick
-terminates the POSIX process group when either bound is reached. These resource bounds do not
-inspect or rewrite the command.
+A proposal is the JSON block Pick asks the model for. When a reply has none, the first shell or
+untagged code fence counts as the proposal. A reply that is cut short, malformed or interrupted
+never produces one.
+
+`/exec` always executes the supplied command, independent of the current mode. Commands go to the
+host shell as written, with no standard input, so a command that prompts fails instead of waiting.
+The default wall-clock timeout is 300 seconds, and combined captured output is limited to
+1,000,000 bytes. On POSIX systems Pick terminates the command's process group when either bound is
+reached or when you press Ctrl-C, and records what was captured. A descendant that starts its own
+session can outlive that.
+
+Control and invisible characters in model replies, command output and reports are shown as escapes
+such as `\x1b`, so target output cannot rewrite the terminal or disguise a proposed command.
 
 ## Requirements
 
 - Python 3.11 or newer
-- Linux or WSL2 for the bundled model setup script
-- x86-64 for the pinned Ollama archive
-- `curl`, `tar`, and `sha256sum`
-- approximately 20 GB of free storage for the runtime, downloaded GGUF, and imported model
+- An OpenAI-compatible model server that streams `/v1/chat/completions`
 
-The Python client may work on other platforms when you manage a compatible endpoint yourself. The
-repository's end-to-end setup and CI target Linux.
+The bundled model setup also needs Linux or WSL2 on x86-64, `curl`, `tar`, `sha256sum` and about
+20 GB of free storage. The client may work on other platforms with your own server; CI covers Linux.
 
 ## Install
 
-Install the CLI from PyPI:
-
 ```bash
-python -m pip install wizards-pick
+python3 -m venv ~/.venvs/pick
+~/.venvs/pick/bin/python -m pip install wizards-pick
+~/.venvs/pick/bin/wizards-pick --help
 ```
 
-A source checkout includes the project-local Ollama and model setup scripts:
+Debian and Ubuntu ship `venv` separately as `python3-venv`. `pipx install wizards-pick` and
+`uv tool install wizards-pick` also work.
+
+## Connect a model
+
+To use an Ollama server and model you already have:
+
+```bash
+export WIZARDS_PICK_OLLAMA_HOST=127.0.0.1:11434
+export WIZARDS_PICK_MODEL=<model name>
+export WIZARDS_PICK_CONTEXT_TOKENS=<context window the server really uses>
+```
+
+To build the default DeepHat-V1-7B model in an isolated project-local Ollama instead, use a source
+checkout:
 
 ```bash
 git clone https://github.com/wizards-ecosystem/wizards-pick.git
 cd wizards-pick
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e .
-```
-
-See the [release checklist](https://github.com/wizards-ecosystem/wizards-pick/blob/main/RELEASING.md)
-for maintainer steps.
-
-## Set up the model
-
-In the first terminal:
-
-```bash
 scripts/ollama-local.sh install
 scripts/ollama-local.sh serve
 ```
 
-In a second terminal:
+Then, in a second terminal in the same directory:
 
 ```bash
 scripts/ollama-local.sh build
@@ -113,21 +114,17 @@ The application code is MIT-licensed. The default model repository identifies th
 Apache-2.0. Review the model card and license before redistribution:
 [mradermacher/DeepHat-V1-7B-GGUF](https://huggingface.co/mradermacher/DeepHat-V1-7B-GGUF).
 
-`scripts/bake_rope.py` can write experimental YaRN metadata for larger context windows. Install the
-optional dependency with `python -m pip install -e ".[rope]"` and evaluate the resulting model for
-your workload.
-
-## Run The Wizard's Pick
+## Run
 
 ```bash
-wizards-pick
+wizards-pick                 # offer the latest session, or create one
+wizards-pick --new           # create a session
+wizards-pick --session ID    # resume a session listed by /sessions
 ```
 
 The first session wizard records targets and context, focus areas, exclusions, testing window,
 authorization reference, intensity, emergency contact, and notes. This information guides the
 model. Pick does not enforce it against generated commands.
-
-## Interactive commands
 
 | Command | Behavior |
 |---|---|
@@ -136,12 +133,26 @@ model. Pick does not enforce it against generated commands.
 | `/plan [phase\|all]` | Show an offline assessment plan |
 | `/tools` | Check common assessment tools on `PATH` |
 | `/mode manual\|assisted\|automated` | Change execution mode |
-| `/timeout [seconds]` | Show or set the positive command timeout |
+| `/timeout [seconds]` | Show or set the positive command timeout for this run |
 | `/exec <command>` | Execute a shell command and record the result |
 | `/paste` | Paste external output, ending with a line containing only `EOF` |
 | `/findings` | List recorded findings |
-| `/report [path]` | Export a Markdown report |
+| `/report [path]` | Export a Markdown report, replacing an existing file at that path |
 | `/help`, `/exit` | Show help or quit |
+
+Ctrl-C stops the running command or model reply and returns to the prompt. At the prompt, Ctrl-C or
+Ctrl-D quits.
+
+If the model server fails, your message stays in the session. Everything except model replies keeps
+working, including `/exec`, `/plan` and `/report`; start the server and send another message to
+continue.
+
+| Exit status | Meaning |
+|---|---|
+| `0` | The session ended normally |
+| `1` | A setting is invalid, session data is unusable, or input ended during setup |
+| `2` | Invalid arguments or an unknown session ID |
+| `130` | Interrupted with Ctrl-C during setup |
 
 ## Data and network behavior
 
@@ -158,7 +169,7 @@ assessment commands can use the network. `WIZARDS_PICK_URL` can point the client
 OpenAI-compatible endpoint, but Pick does not add authentication headers. A remote endpoint
 receives session context and conversation content.
 
-Related settings:
+Settings are read from the environment at startup:
 
 | Variable | Default |
 |---|---|
@@ -169,21 +180,61 @@ Related settings:
 | `WIZARDS_PICK_CONTEXT_TOKENS` | `32768` |
 | `WIZARDS_PICK_RESPONSE_TOKENS` | `2048` |
 
-## Development
+## Uninstall
 
 ```bash
-python -m pip install -e ".[dev]"
-make check
-make release-check
+python -m pip uninstall wizards-pick
 ```
 
-`make check` runs Ruff, mypy, and pytest. The test suite does not require a model server or network
-access. See the
-[contribution guide](https://github.com/wizards-ecosystem/wizards-pick/blob/main/CONTRIBUTING.md)
-and [security policy](https://github.com/wizards-ecosystem/wizards-pick/security/policy).
+Uninstalling leaves session data in place. Each directory where you ran Pick can hold a
+`.wizards-pick/` folder with the only copy of its sessions and reports; export what you need before
+deleting it. In a source checkout, the same folder also holds the Ollama runtime and model.
+
+## Scope and maintenance
+
+Pick keeps an engagement record beside a local model without Docker, an account or an API key, and
+it leaves execution to you unless you change the mode. Deliberate exclusions:
+
+- No scope enforcement, command denylist, sandbox, approval service or output redaction. Supply
+  those through the account, container, virtual machine, network and engagement process.
+- No autonomous agent loop, bundled scanners or exploits, target discovery, or credential handling.
+- No model hosting beyond the optional setup script, no cloud provider integration, no
+  authentication headers.
+- No merging of findings across sessions, multi-operator use, web interface or plugins.
+
+Findings and summaries come from the model. Validate them before you deliver a report.
+
+Other tools fit better when you need something else. [PentestGPT](https://github.com/GreyDGL/PentestGPT)
+offers an interactive guide and an autonomous agent, [PentAGI](https://github.com/vxcontrol/pentagi)
+runs autonomous agents in Docker, [`llm`](https://github.com/simonw/llm) is a general model client
+that logs to SQLite, and The Wizard's Familiar is a local coding agent that edits files and saves
+no conversations.
+
+Pick changes only for security fixes, data loss, failures of behavior documented here, supported
+Python or Rich versions that break it, and pinned downloads that stop working. Feature requests are
+out of scope.
+
+### What has been verified
+
+Checked on 2026-12-26 with Python 3.12 under WSL2 on an i7-13700KF, using a scripted local
+endpoint in place of a model:
+
+- a clean wheel install, a full session with an approved command, a finding, a report and a resume;
+- invalid arguments, settings, URLs, report paths and databases;
+- an unreachable server, HTTP errors, dropped and truncated replies, and recovery afterwards;
+- interrupting commands and replies, timeouts, and detached child processes.
+
+Startup took about 0.1 seconds and exporting 500 commands with 51 KB of output each about
+0.1 seconds. Model speed dominates everything else. These checks say nothing about the quality of
+DeepHat's or any other model's proposals. Context budgeting assumes four characters per token, so
+dense output can exceed the window; lower `WIZARDS_PICK_CONTEXT_TOKENS` if the server reports that.
+
+## Development
+
+See the [contribution guide](https://github.com/wizards-ecosystem/wizards-pick/blob/main/CONTRIBUTING.md),
+[security policy](https://github.com/wizards-ecosystem/wizards-pick/security/policy) and
+[storage and output decisions](https://github.com/wizards-ecosystem/wizards-pick/blob/main/docs/decisions/2026-10-07-maintenance.md).
 
 <div align="center">
 <sub>Maintained by <a href="https://isaaclimb.com">Isaac Limb</a>. Read the <a href="https://isaaclimb.com/projects/penetration-llm.html">project writeup</a>.</sub>
 </div>
-
-Implementation and declined research proposals are recorded in [the maintenance decision](docs/decisions/2026-10-07-maintenance.md).

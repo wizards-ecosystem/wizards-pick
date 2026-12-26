@@ -5,6 +5,22 @@ This file records user-visible changes. The project uses semantic versioning.
 ## Unreleased
 
 - Preserve command-output tails, bound reply continuation, and version SQLite migrations.
+- Ctrl-C stops the running command or model reply, records the interrupted command, and returns to
+  the prompt. Previously Pick exited and the command kept running.
+- Show control and invisible characters as escapes in the terminal and in reports, so output cannot
+  hide part of a proposed command.
+- Run commands without standard input, and return on time when a detached child keeps output open.
+- Reject proposals whose commands are not text, and replies that end early or report an error.
+- Report model, storage, report-path and settings failures as messages instead of tracebacks, with
+  documented exit statuses. Invalid numeric settings are now errors.
+- Resume sessions whose names contain square brackets.
+- Tell the model to stay within recorded targets, exclusions and testing window instead of never
+  refusing.
+- Setup script: delete the Ollama archive after installing and failed model downloads.
+- Removed the experimental `scripts/bake_rope.py` and the `rope` extra. The model it produced failed
+  the setup script's checksum.
+- Removed the undocumented `WIZARDS_PICK_PROJECT_ROOT`. Set `WIZARDS_PICK_DATA_DIR` to
+  `<root>/.wizards-pick` instead.
 
 ## 0.2.0 - 2026-09-05
 

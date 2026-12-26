@@ -1,8 +1,7 @@
 # Contributing to The Wizard's Pick
 
-Pick accepts focused bug fixes, tests, documentation corrections, and features that preserve its
-small terminal workflow. Open an issue before a broad redesign so maintainers and contributors can
-agree on scope.
+Pick is feature-complete. It accepts fixes that meet the
+[maintenance criteria](README.md#scope-and-maintenance) and documentation corrections.
 
 ## Development setup
 
@@ -19,7 +18,7 @@ offline and must not require an Ollama server or assessment target.
 ## Pull requests
 
 - Keep each change reviewable and explain its user-visible effect.
-- Add or update tests for behavior changes.
+- Add one focused test for a bug fix.
 - Update the README and changelog when the public interface changes.
 - Do not include target data, credentials, model files, runtime state, or generated reports.
 - Use Pick only against systems covered by your authorization while developing or testing it.
