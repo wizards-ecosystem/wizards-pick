@@ -13,7 +13,7 @@ authors = [{ name = "Isaac Limb" }]
 dynamic = ["version"]
 keywords = ["authorized-security-testing", "ollama", "pentesting", "terminal"]
 classifiers = [
-  "Development Status :: 4 - Beta",
+  "Development Status :: 5 - Production/Stable",
   "Environment :: Console",
   "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3 :: Only",
