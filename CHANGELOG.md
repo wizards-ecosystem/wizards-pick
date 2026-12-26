@@ -2,7 +2,7 @@
 
 This file records user-visible changes. The project uses semantic versioning.
 
-## Unreleased
+## 0.3.0 - 2026-12-26
 
 - Preserve command-output tails, bound reply continuation, and version SQLite migrations.
 - Ctrl-C stops the running command or model reply, records the interrupted command, and returns to
