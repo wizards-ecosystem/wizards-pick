@@ -13,6 +13,12 @@ This file records user-visible changes. The project uses semantic versioning.
 - Reject proposals whose commands are not text, and replies that end early or report an error.
 - Report model, storage, report-path and settings failures as messages instead of tracebacks, with
   documented exit statuses. Invalid numeric settings are now errors.
+- Report when a command may still be running because it belongs to another user, for example after
+  `sudo`, or started its own session.
+- Never treat a code fence as the proposal when the reply contains a JSON block. In `automated`
+  mode, accept proposals only from fences tagged as JSON or shell, because models quote target
+  output in untagged ones.
+- `--session` and `--new` together are now an error with exit status 2.
 - Resume sessions whose names contain square brackets.
 - Tell the model to stay within recorded targets, exclusions and testing window instead of never
   refusing.

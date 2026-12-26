@@ -22,7 +22,11 @@ contract:
 - `automated` mode executes parsed model proposals without confirmation.
 - `/exec` executes the supplied shell command regardless of the current mode.
 - Recorded scope and exclusions guide the model but are not enforced against commands.
-- The first shell or untagged code fence in a reply counts as a proposal when no JSON proposal exists.
+- Without a JSON block in the reply, the first shell or untagged code fence counts as a proposal in
+  `manual` and `assisted` mode. `automated` mode accepts proposals only from fences tagged `json`,
+  `bash`, `sh`, `shell` or `zsh`, because models quote target output everywhere else. A model can
+  still be led to tag hostile text that way.
+- Commands that run as another user or start their own session can outlive a timeout or Ctrl-C.
 - Pasted and captured target output becomes model context and can influence later proposals.
 - Commands run without a sandbox, scope matcher, command denylist, or output redaction.
 - Local state and generated reports can contain unredacted assessment data.

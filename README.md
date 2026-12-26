@@ -47,16 +47,20 @@ bounded output excerpts.
 | `assisted` | Pick asks once before executing a proposal. |
 | `automated` | Pick executes parsed model proposals without confirmation, including proposals influenced by captured target output. |
 
-A proposal is the JSON block Pick asks the model for. When a reply has none, the first shell or
-untagged code fence counts as the proposal. A reply that is cut short, malformed or interrupted
-never produces one.
+A proposal is the JSON block Pick asks the model for. When a reply contains no JSON block, the first
+shell or untagged code fence counts as the proposal in `manual` and `assisted` mode, where you see
+the command before it runs. `automated` mode accepts only a proposal in a fence tagged `json`, or
+commands in a fence tagged `bash`, `sh`, `shell` or `zsh`, because models quote target output in
+plain text and other fences and that text must not run unseen. A reply that is cut short, malformed
+or interrupted never produces a proposal.
 
 `/exec` always executes the supplied command, independent of the current mode. Commands go to the
 host shell as written, with no standard input, so a command that prompts fails instead of waiting.
 The default wall-clock timeout is 300 seconds, and combined captured output is limited to
 1,000,000 bytes. On POSIX systems Pick terminates the command's process group when either bound is
-reached or when you press Ctrl-C, and records what was captured. A descendant that starts its own
-session can outlive that.
+reached or when you press Ctrl-C, and records what was captured. Pick cannot stop a process that
+runs as another user, such as a scan started with `sudo`, or one that starts its own session. When
+it detects one, the recorded output says the command may still be running; stop it yourself.
 
 Control and invisible characters in model replies, command output and reports are shown as escapes
 such as `\x1b`, so target output cannot rewrite the terminal or disguise a proposed command.
@@ -207,8 +211,8 @@ Findings and summaries come from the model. Validate them before you deliver a r
 Other tools fit better when you need something else. [PentestGPT](https://github.com/GreyDGL/PentestGPT)
 offers an interactive guide and an autonomous agent, [PentAGI](https://github.com/vxcontrol/pentagi)
 runs autonomous agents in Docker, [`llm`](https://github.com/simonw/llm) is a general model client
-that logs to SQLite, and The Wizard's Familiar is a local coding agent that edits files and saves
-no conversations.
+that logs to SQLite, and [The Wizard's Familiar](https://github.com/wizards-ecosystem/wizards-familiar)
+is a local coding agent that edits files and saves no conversations.
 
 Pick changes only for security fixes, data loss, failures of behavior documented here, supported
 Python or Rich versions that break it, and pinned downloads that stop working. Feature requests are
@@ -216,7 +220,7 @@ out of scope.
 
 ### What has been verified
 
-Checked on 2026-12-26 with Python 3.12 under WSL2 on an i7-13700KF, using a scripted local
+Checked on 2026-12-26 with Python 3.12 under WSL2 on a desktop CPU, using a scripted local
 endpoint in place of a model:
 
 - a clean wheel install, a full session with an approved command, a finding, a report and a resume;
