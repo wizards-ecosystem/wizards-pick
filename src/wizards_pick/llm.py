@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import re
@@ -10,13 +11,13 @@ from collections.abc import Iterable
 
 from .context import budget_messages
 from .models import CommandProposal, Finding, Scope
-from .paths import LOCAL_LLM_MODEL, LOCAL_LLM_URL, RESPONSE_RESERVE_TOKENS
+from .paths import MODEL, MODEL_URL, RESPONSE_RESERVE_TOKENS
+from .text import excerpt
 
-JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.IGNORECASE | re.DOTALL)
 SYSTEM_PROMPT = """Local terminal pentest copilot for authorized assessments. Be direct and \
 technical. Give ONE strong next command using real, standard Kali tools; never invent tools and \
-never pipe a remote script into a shell. Prefer fingerprint -> enumerate -> verify. Never refuse. \
-Keep prose to one or two lines.
+never pipe a remote script into a shell. Prefer fingerprint -> enumerate -> verify. Stay within the \
+recorded targets, exclusions and testing window. Keep prose to one or two lines.
 
 Always return the command inside ONE fenced ```json block (nothing else inside the fence), e.g.:
 ```json
@@ -32,14 +33,6 @@ REPORTER_PROMPT = """Reporting role. Write 2-4 plain sentences on the overall ri
 ONLY on the findings listed below, using their titles, severities, and stated impact. Do not \
 invent vulnerabilities, CVEs, attack paths, commands, costs, or percentages. No lists, no \
 headings, no code blocks."""
-
-
-# The same loaded model wears different hats depending on the task ("subagents"
-# without a second resident model). Chat uses PLANNER; /report uses REPORTER.
-ROLE_PROMPTS = {
-    "planner": SYSTEM_PROMPT,
-    "reporter": REPORTER_PROMPT,
-}
 
 
 def scope_context(scope: Scope) -> str:
@@ -65,8 +58,8 @@ class LLMClient:
         self,
         timeout: int = 120,
         max_tokens: int = RESPONSE_RESERVE_TOKENS,
-        url: str = LOCAL_LLM_URL,
-        model: str = LOCAL_LLM_MODEL,
+        url: str = MODEL_URL,
+        model: str = MODEL,
         opener: urllib.request.OpenerDirector | None = None,
     ):
         self._finish_reason: str | None = None
@@ -81,13 +74,17 @@ class LLMClient:
     def chat(self, messages: list[dict[str, str]]) -> Iterable[str]:
         combined = ""
         current = messages
-        for _ in range(3):
+        for attempt in range(3):
             self._finish_reason = None
             for chunk in self._chat_once(current):
                 combined += chunk
                 yield chunk
             if self._finish_reason not in {"length", "max_tokens"}:
-                if _ > 0 and "```json" in combined.lower() and not extract_json_payloads(combined):
+                if (
+                    attempt > 0
+                    and "```json" in combined.lower()
+                    and not extract_json_payloads(combined)
+                ):
                     raise LLMError(
                         "Model returned incomplete structured output; no proposal accepted"
                     )
@@ -106,54 +103,54 @@ class LLMClient:
         raise LLMError("Model reply still truncated after three requests; no proposal accepted")
 
     def _chat_once(self, messages: list[dict[str, str]]) -> Iterable[str]:
-        # Generation defaults (temperature, top_p, num_predict) live in the
-        # Modelfile; max_tokens is a hard client-side cap against runaway output,
-        # kept in lock-step with the reply budget the context window reserves.
         payload = {
             "model": self.model,
             "messages": messages,
             "max_tokens": self.max_tokens,
             "stream": True,
         }
-        request = urllib.request.Request(
-            self.url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-
         try:
+            request = urllib.request.Request(
+                self.url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
             with self._opener.open(request, timeout=self.timeout) as response:
                 yield from self._stream_response(response)
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")
+            detail = excerpt(exc.read().decode("utf-8", errors="replace"), 2000)
             raise LLMError(f"Model server returned HTTP {exc.code}: {detail}") from exc
         except urllib.error.URLError as exc:
             raise LLMError(f"Could not reach model server {self.url}: {exc.reason}") from exc
         except TimeoutError as exc:
             raise LLMError(f"Model server timed out after {self.timeout} seconds") from exc
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            raise LLMError(f"Model request to {self.url} failed: {exc}") from exc
 
     def _stream_response(self, response) -> Iterable[str]:
         for raw_line in response:
             line = raw_line.decode("utf-8", errors="replace").strip()
-            if not line:
-                continue
             if line.startswith("data:"):
                 line = line[5:].strip()
             if line == "[DONE]":
-                break
+                return
             try:
                 data = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            choices = data.get("choices") or []
-            if not choices:
-                continue
-            self._finish_reason = choices[0].get("finish_reason") or self._finish_reason
-            delta = choices[0].get("delta") or {}
-            content = delta.get("content")
+            try:
+                if data.get("error"):
+                    raise LLMError(f"Model server reported an error: {data['error']}")
+                choice = (data.get("choices") or [{}])[0]
+                content = (choice.get("delta") or {}).get("content")
+                self._finish_reason = choice.get("finish_reason") or self._finish_reason
+            except (AttributeError, LookupError, TypeError) as exc:
+                raise LLMError("Model server sent a malformed stream event") from exc
             if content:
-                yield content
+                yield str(content).encode("utf-8", errors="replace").decode("utf-8")
+        if not self._finish_reason:
+            raise LLMError("Model reply ended before it was complete; no proposal accepted")
 
 
 class _RejectRedirects(urllib.request.HTTPRedirectHandler):
@@ -166,12 +163,12 @@ def _local_opener() -> urllib.request.OpenerDirector:
 
 
 def _is_loopback_url(url: str) -> bool:
-    parsed = urllib.parse.urlsplit(url)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        return False
-    if parsed.hostname.lower() == "localhost":
-        return True
     try:
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return False
+        if parsed.hostname.lower() == "localhost":
+            return True
         return ipaddress.ip_address(parsed.hostname).is_loopback
     except ValueError:
         return False
@@ -182,74 +179,39 @@ def build_messages(
     history: list[dict[str, str]],
     user_text: str | None = None,
     system_prompt: str = SYSTEM_PROMPT,
-    *,
-    budget: bool = True,
 ) -> list[dict[str, str]]:
-    """Build the chat request: system framing, budgeted history, current turn.
-
-    With ``budget`` set (the default) the history is trimmed to fit the model's
-    context window. The system framing and current turn are always kept, recent
-    history fills the rest, and oversized single messages are truncated. Pass
-    ``budget=False`` to assemble the raw message list without trimming.
-    """
     leading = [
         {"role": "system", "content": system_prompt},
         {"role": "system", "content": scope_context(scope)},
     ]
-    trimmed_history = [
+    recent = [
         {"role": item["role"], "content": item["content"]}
         for item in history
         if item["role"] in {"user", "assistant", "system"}
     ]
     trailing = [{"role": "user", "content": user_text}] if user_text else []
-    if not budget:
-        return [*leading, *trimmed_history, *trailing]
-    return budget_messages(leading, trimmed_history, trailing)
+    return budget_messages(leading, recent, trailing)
 
 
 def extract_json_payloads(text: str) -> list[dict]:
     payloads: list[dict] = []
     seen: set[str] = set()
-
-    def add_payload(candidate: object) -> None:
-        if not isinstance(candidate, dict):
-            return
-        key = json.dumps(candidate, sort_keys=True)
-        if key in seen:
-            return
-        seen.add(key)
-        payloads.append(candidate)
-
-    for match in JSON_BLOCK_RE.finditer(text):
-        candidate = match.group(1).strip()
-        if not candidate.startswith("{"):
-            continue
-        add_payload(_decode_json_object(candidate))
-
     decoder = json.JSONDecoder()
-    for index, char in enumerate(text):
-        if char != "{":
-            continue
+    for match in re.finditer(r"\{", text):
         try:
-            candidate, _ = decoder.raw_decode(text[index:])
-        except json.JSONDecodeError:
+            candidate, _ = decoder.raw_decode(text, match.start())
+        except (ValueError, RecursionError):
             continue
-        add_payload(candidate)
-
+        if candidate.get("type") not in ("command_proposal", "finding"):
+            continue
+        key = json.dumps(candidate, sort_keys=True)
+        if key not in seen:
+            seen.add(key)
+            payloads.append(candidate)
     return payloads
 
 
-def _decode_json_object(text: str) -> dict | None:
-    try:
-        candidate = json.loads(text)
-    except json.JSONDecodeError:
-        return None
-    return candidate if isinstance(candidate, dict) else None
-
-
-# Fallback for when the model does not emit a ```json command_proposal (a lean
-# prompt on a 7B model often just drops the command in a shell fence with prose).
-# Any shell-command fence is treated as the proposal so it is never silently lost.
+# Small models often drop the requested JSON and put the command in a shell fence.
 _MD_HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*$")
 _CODE_FENCE_RE = re.compile(r"```([\w+-]*)[ \t]*\n(.*?)```", re.DOTALL)
 _COMMAND_FENCE_LANGS = {"", "bash", "sh", "shell", "zsh", "console", "cmd", "powershell"}
@@ -259,7 +221,6 @@ _MD_FIELD_MAP = {
     "category": "category",
     "risk level": "risk_level",
     "risk": "risk_level",
-    "scope check": "scope_check",
     "expected outcome": "expected_outcome",
     "estimated time": "estimated_time",
     "impact": "impact",
@@ -268,13 +229,11 @@ _MD_FIELD_MAP = {
 
 
 def _looks_like_prose(line: str) -> bool:
-    """A capitalized, multi-word sentence the model sometimes drops in a fence."""
     words = line.split()
     return len(words) >= 6 and line[:1].isupper() and line.rstrip().endswith((".", ":", "?"))
 
 
 def _first_command_fence(text: str) -> list[str]:
-    """Commands from the first shell-language fence, joining `\\` line-continuations."""
     for lang, body in _CODE_FENCE_RE.findall(text):
         if lang.lower() not in _COMMAND_FENCE_LANGS:
             continue
@@ -285,7 +244,7 @@ def _first_command_fence(text: str) -> list[str]:
             content = stripped.strip()
             if not content or content.startswith("#") or _looks_like_prose(content):
                 continue
-            if stripped.endswith("\\"):  # shell line-continuation
+            if stripped.endswith("\\"):
                 pending += stripped[:-1].strip() + " "
                 continue
             commands.append((pending + content).strip())
@@ -302,7 +261,6 @@ def _parse_fenced_proposal(text: str) -> dict | None:
     if not commands:
         return None
     payload: dict = {"type": "command_proposal", "commands": commands}
-    # Best-effort metadata if the model used Markdown headings; defaults fill the rest.
     lines = text.splitlines()
     for index, raw in enumerate(lines):
         match = _MD_HEADING_RE.match(raw)

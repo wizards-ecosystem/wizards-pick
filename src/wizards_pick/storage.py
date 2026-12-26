@@ -12,8 +12,6 @@ from .models import ExecutionMode, Finding, Scope, Session, utc_now
 from .paths import DB_PATH
 from .private_io import ensure_private_directory, ensure_private_file, harden_existing_file
 
-DEFAULT_DB_PATH = DB_PATH
-
 # Append migrations; never edit a released entry. Version 0 databases retain all rows.
 MIGRATIONS: tuple[tuple[str, ...], ...] = (
     (
@@ -27,7 +25,7 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
 
 
 class Storage:
-    def __init__(self, path: Path | str = DEFAULT_DB_PATH):
+    def __init__(self, path: Path | str = DB_PATH):
         self.path = Path(path).expanduser()
         ensure_private_directory(self.path.parent)
         ensure_private_file(self.path)
@@ -55,7 +53,7 @@ class Storage:
             conn.execute("PRAGMA journal_mode=WAL")
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             if version > len(MIGRATIONS):
-                raise RuntimeError("Database schema is newer than this Pick build")
+                raise sqlite3.DatabaseError("Database schema is newer than this Pick build")
             if version == len(MIGRATIONS):
                 return
             while True:
@@ -63,7 +61,7 @@ class Storage:
                 try:
                     version = conn.execute("PRAGMA user_version").fetchone()[0]
                     if version > len(MIGRATIONS):
-                        raise RuntimeError("Database schema is newer than this Pick build")
+                        raise sqlite3.DatabaseError("Database schema is newer than this Pick build")
                     if version == len(MIGRATIONS):
                         conn.commit()
                         return
@@ -94,14 +92,13 @@ class Storage:
                     id, name, mode, scope_json, authorization_hash,
                     created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, '', ?, ?)
                 """,
                 (
                     session.id,
                     session.name,
                     session.mode.value,
                     json.dumps(scope.to_dict(), sort_keys=True),
-                    scope.authorization_hash,
                     session.created_at,
                     session.updated_at,
                 ),
@@ -132,9 +129,6 @@ class Storage:
         return self._row_to_session(row) if row else None
 
     def latest_session(self) -> Session | None:
-        # Order by the raw ISO timestamp (sub-second precise as text; SQLite's
-        # datetime() would truncate to whole seconds), with rowid as a final
-        # deterministic tiebreak for identical timestamps.
         with self.connect() as conn:
             row = conn.execute(
                 "SELECT * FROM sessions ORDER BY updated_at DESC, rowid DESC LIMIT 1"
@@ -184,21 +178,16 @@ class Storage:
                 (session_id, kind, json.dumps(data, sort_keys=True), utc_now()),
             )
 
-    def list_events(self, session_id: str, limit: int | None = 200) -> list[dict[str, Any]]:
-        limit_clause = " LIMIT ?" if limit is not None else ""
-        parameters: tuple[str, int] | tuple[str] = (
-            (session_id, limit) if limit is not None else (session_id,)
-        )
+    def list_events(self, session_id: str) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
-                f"""
+                """
                 SELECT kind, data_json, created_at
                 FROM events
                 WHERE session_id = ?
                 ORDER BY id ASC
-                {limit_clause}
                 """,
-                parameters,
+                (session_id,),
             ).fetchall()
         return [
             {
@@ -231,21 +220,16 @@ class Storage:
                 ),
             )
 
-    def list_command_runs(self, session_id: str, limit: int | None = 200) -> list[dict[str, Any]]:
-        limit_clause = " LIMIT ?" if limit is not None else ""
-        parameters: tuple[str, int] | tuple[str] = (
-            (session_id, limit) if limit is not None else (session_id,)
-        )
+    def list_command_runs(self, session_id: str) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
-                f"""
+                """
                 SELECT proposal_json, result_json, status, created_at
                 FROM command_runs
                 WHERE session_id = ?
                 ORDER BY id ASC
-                {limit_clause}
                 """,
-                parameters,
+                (session_id,),
             ).fetchall()
         return [
             {

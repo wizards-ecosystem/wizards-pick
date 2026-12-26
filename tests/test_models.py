@@ -5,11 +5,9 @@ import pytest
 from wizards_pick.models import (
     CommandProposal,
     CommandResult,
-    ExecutionMode,
     Finding,
     RiskLevel,
     Scope,
-    Session,
 )
 
 
@@ -62,13 +60,6 @@ def test_scope_summary_includes_optional_fields(scope: Scope):
     assert "staging only" in summary
 
 
-def test_session_to_dict_serializes_mode(scope: Scope):
-    session = Session(id="abc", name="s", mode=ExecutionMode.ASSISTED, scope=scope)
-    data = session.to_dict()
-    assert data["mode"] == "assisted"
-    assert data["scope"]["target_type"] == "web app"
-
-
 def test_command_proposal_from_payload_normalizes_commands():
     proposal = CommandProposal.from_payload(
         {"phase": "Recon", "command": "nmap 10.0.0.5", "risk_level": "low"}
@@ -83,7 +74,11 @@ def test_command_proposal_from_payload_filters_blanks_and_defaults():
     assert proposal.commands == ["id"]
     assert proposal.phase == "Recon"
     assert proposal.risk_level is RiskLevel.MEDIUM
-    assert proposal.raw["commands"] == ["  ", "id", ""]
+
+
+@pytest.mark.parametrize("commands", [5, {"run": "id"}, [{"run": "id"}], ["id", 5]])
+def test_command_proposal_rejects_commands_that_are_not_strings(commands):
+    assert CommandProposal.from_payload({"commands": commands}).commands == []
 
 
 def test_command_proposal_to_dict_serializes_risk():

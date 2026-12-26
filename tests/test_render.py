@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import pytest
 from rich.console import Console
-from rich.errors import MarkupError
 
 from wizards_pick import render
 from wizards_pick.methodology import ToolStatus
@@ -15,8 +14,6 @@ from wizards_pick.models import (
     Session,
 )
 
-# Sequences that Rich's markup parser would choke on: a stray closing tag, an
-# unclosed tag, and the bracket noise every scanner emits.
 HOSTILE = "[+] host up [*] [1-1000] [/red] [bold] unclosed [not_a_tag"
 
 
@@ -25,12 +22,6 @@ def recording(monkeypatch):
     console = Console(record=True, width=120)
     monkeypatch.setattr(render, "console", console)
     return console
-
-
-def test_plain_console_would_crash_on_stray_closing_tag():
-    # Documents the bug these helpers exist to avoid.
-    with pytest.raises(MarkupError):
-        Console().print("[/red]")
 
 
 def test_stream_chunk_renders_hostile_text_verbatim(recording):
@@ -51,12 +42,17 @@ def test_display_proposal_survives_hostile_fields(recording):
         technique=HOSTILE,
         commands=[HOSTILE, "sqlmap -u 'http://x?id=[1]'"],
         risk_level=RiskLevel.LOW,
-        scope_check="",
         expected_outcome=HOSTILE,
         next_steps=HOSTILE,
     )
     render.display_proposal(proposal)
     assert "Command proposal" in recording.export_text()
+
+
+def test_display_proposal_shows_control_characters_instead_of_emitting_them(recording):
+    command = "echo safe\r\x1b[2K\u202e; echo hidden"
+    render.display_proposal(CommandProposal.from_payload({"commands": [command]}))
+    assert r"echo safe\r\x1b[2K\u202e; echo hidden" in recording.export_text()
 
 
 def test_print_findings_survives_hostile_title(recording):

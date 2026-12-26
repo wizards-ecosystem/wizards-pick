@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import subprocess
@@ -10,14 +11,6 @@ from .models import CommandResult, utc_now
 
 
 class CommandExecutor:
-    """Runs a shell command and captures its output, with a wall-clock timeout.
-
-    Execution is unsandboxed and governed by the operator's authorization.
-    ``timeout`` bounds wall time and ``output_limit`` bounds combined captured
-    stdout and stderr. On POSIX systems, the whole command process group is
-    terminated when either bound is reached.
-    """
-
     def __init__(self, timeout: int = 300, output_limit: int = 1_000_000):
         self.timeout = timeout
         self.output_limit = output_limit
@@ -28,59 +21,49 @@ class CommandExecutor:
         process = subprocess.Popen(
             command,
             shell=True,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            bufsize=0,
             start_new_session=os.name == "posix",
         )
-        assert process.stdout is not None
-        assert process.stderr is not None
         readers = [
-            threading.Thread(
-                target=_drain, args=(process.stdout, collector, "stdout"), daemon=True
-            ),
-            threading.Thread(
-                target=_drain, args=(process.stderr, collector, "stderr"), daemon=True
-            ),
+            threading.Thread(target=_drain, args=(pipe, collector, stream), daemon=True)
+            for pipe, stream in ((process.stdout, "stdout"), (process.stderr, "stderr"))
         ]
         for reader in readers:
             reader.start()
 
-        timed_out = False
+        timed_out = interrupted = False
         deadline = time.monotonic() + self.timeout
-        while process.poll() is None:
-            if collector.limit_reached.wait(timeout=0.05):
-                _terminate_process_tree(process)
-                break
-            if time.monotonic() >= deadline:
-                timed_out = True
-                _terminate_process_tree(process)
-                break
-
         try:
-            process.wait(timeout=1)
-        except subprocess.TimeoutExpired:
-            _terminate_process_tree(process, force=True)
-            process.wait()
+            while process.poll() is None and not collector.limit_reached.wait(timeout=0.05):
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    break
+        except KeyboardInterrupt:
+            interrupted = True
+        if process.poll() is None:
+            _stop(process)
 
         for reader in readers:
             reader.join(timeout=0.2)
         if any(reader.is_alive() for reader in readers):
-            _terminate_process_tree(process, force=True)
-            process.stdout.close()
-            process.stderr.close()
+            _signal_tree(process, force=True)
             for reader in readers:
                 reader.join(timeout=0.2)
 
         stdout, stderr = collector.text()
         return CommandResult(
             command=command,
-            exit_code=None if timed_out else process.returncode,
+            exit_code=None if timed_out or interrupted else process.returncode,
             stdout=stdout,
             stderr=stderr,
             started_at=started_at,
             completed_at=utc_now(),
             timed_out=timed_out,
             output_truncated=collector.truncated,
+            interrupted=interrupted,
         )
 
 
@@ -107,32 +90,36 @@ class _OutputCollector:
                 self.limit_reached.set()
 
     def text(self) -> tuple[str, str]:
-        marker = "\n[output truncated: command exceeded capture limit]\n"
-        stdout = self.stdout.decode("utf-8", errors="replace")
-        stderr = self.stderr.decode("utf-8", errors="replace")
+        with self.lock:
+            stdout = self.stdout.decode("utf-8", errors="replace")
+            stderr = self.stderr.decode("utf-8", errors="replace")
         if self.truncated:
-            stderr += marker
+            stderr += "\n[output truncated: command exceeded capture limit]\n"
         return stdout, stderr
 
 
 def _drain(pipe, collector: _OutputCollector, stream: str) -> None:
-    try:
+    with pipe:
         while chunk := pipe.read(65_536):
             collector.add(stream, chunk)
-    except (OSError, ValueError):
-        return
 
 
-def _terminate_process_tree(process: subprocess.Popen, *, force: bool = False) -> None:
+def _stop(process: subprocess.Popen) -> None:
+    try:
+        _signal_tree(process)
+        process.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        pass
+    finally:
+        _signal_tree(process, force=True)
+        process.wait()
+
+
+def _signal_tree(process: subprocess.Popen, *, force: bool = False) -> None:
     if os.name == "posix":
-        signum = signal.SIGKILL if force else signal.SIGTERM
-        try:
-            os.killpg(process.pid, signum)
-        except ProcessLookupError:
-            return
-        return
-    if process.poll() is None:
-        if force:
-            process.kill()
-        else:
-            process.terminate()
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
+    elif force:
+        process.kill()
+    else:
+        process.terminate()

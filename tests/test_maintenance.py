@@ -7,9 +7,9 @@ import sqlite3
 import pytest
 
 from wizards_pick import storage as storage_module
-from wizards_pick.excerpts import excerpt
 from wizards_pick.llm import LLMClient, LLMError, extract_json_payloads
 from wizards_pick.storage import Storage
+from wizards_pick.text import excerpt
 
 
 def test_excerpt_keeps_verdict():
@@ -70,7 +70,7 @@ def test_migration_preserves_legacy_data_and_is_idempotent(tmp_path, monkeypatch
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
         assert conn.execute("SELECT content FROM messages").fetchone()[0] == "retained"
     monkeypatch.setattr(storage_module, "MIGRATIONS", storage_module.MIGRATIONS[:1])
-    with pytest.raises(RuntimeError, match="newer"):
+    with pytest.raises(sqlite3.DatabaseError, match="newer"):
         Storage(path)
 
 

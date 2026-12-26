@@ -1,15 +1,13 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
 
 def utc_now() -> str:
-    # Microsecond precision keeps the audit trail exact and, because the offset is
-    # always +00:00 and the width is fixed, the ISO strings sort correctly as plain
-    # text. This is how sessions are ordered (see Storage.latest_session).
+    # Storage orders sessions by this text, so the width and offset must stay fixed.
     return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
@@ -54,7 +52,6 @@ class Scope:
     testing_window: str = ""
     intensity: str = "standard"
     emergency_contact: str = ""
-    authorization_hash: str = ""
     authorization_label: str = "provided during wizard"
     created_at: str = field(default_factory=utc_now)
 
@@ -63,23 +60,8 @@ class Scope:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Scope:
-        # Fallbacks mirror the field defaults above so a to_dict()/from_dict()
-        # round-trip is stable and never invents "unknown"/"not specified" text.
-        return cls(
-            target_type=data.get("target_type", "web app"),
-            authorized_targets=list(data.get("authorized_targets", [])),
-            excluded_targets=list(data.get("excluded_targets", [])),
-            testing_window=data.get("testing_window", ""),
-            intensity=data.get("intensity", "standard"),
-            allowed_categories=list(
-                data.get("allowed_categories", ["recon", "scanning", "exploitation"])
-            ),
-            emergency_contact=data.get("emergency_contact", ""),
-            authorization_hash=data.get("authorization_hash", ""),
-            authorization_label=data.get("authorization_label", "provided during wizard"),
-            notes=data.get("notes", ""),
-            created_at=data.get("created_at", utc_now()),
-        )
+        known = {item.name for item in fields(cls)}
+        return cls(**{key: value for key, value in data.items() if key in known})
 
     def summary(self) -> str:
         categories = ", ".join(self.allowed_categories) or "none"
@@ -110,11 +92,6 @@ class Session:
     created_at: str = field(default_factory=utc_now)
     updated_at: str = field(default_factory=utc_now)
 
-    def to_dict(self) -> dict[str, Any]:
-        data = asdict(self)
-        data["mode"] = self.mode.value
-        return data
-
 
 @dataclass(slots=True)
 class CommandProposal:
@@ -122,35 +99,31 @@ class CommandProposal:
     technique: str
     commands: list[str]
     risk_level: RiskLevel
-    scope_check: str
     expected_outcome: str
     next_steps: str
     category: str = "recon"
     estimated_time: str = "unknown"
     impact: str = "not specified"
-    auto_executable: bool = False
-    raw: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> CommandProposal:
-        commands = payload.get("commands") or payload.get("command") or []
+        commands = payload.get("commands") or payload.get("command")
         if isinstance(commands, str):
             commands = [commands]
+        if not isinstance(commands, list) or not all(isinstance(item, str) for item in commands):
+            commands = []
         return cls(
             phase=str(payload.get("phase", "Recon")),
             technique=str(payload.get("technique", "Not specified")),
-            commands=[str(command).strip() for command in commands if str(command).strip()],
+            commands=[command.strip() for command in commands if command.strip()],
             risk_level=RiskLevel.from_text(
                 str(payload.get("risk_level", payload.get("risk", "medium")))
             ),
-            scope_check=str(payload.get("scope_check", "model did not provide a scope statement")),
             expected_outcome=str(payload.get("expected_outcome", "")),
             next_steps=str(payload.get("next_steps", "")),
             category=str(payload.get("category", "recon")),
             estimated_time=str(payload.get("estimated_time", "unknown")),
             impact=str(payload.get("impact", "not specified")),
-            auto_executable=bool(payload.get("auto_executable", False)),
-            raw=payload,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -169,6 +142,17 @@ class CommandResult:
     completed_at: str
     timed_out: bool = False
     output_truncated: bool = False
+    interrupted: bool = False
+
+    @property
+    def status(self) -> str:
+        if self.interrupted:
+            return "interrupted"
+        if self.timed_out:
+            return "timeout"
+        if self.output_truncated:
+            return "output_limit"
+        return f"exit_{self.exit_code}"
 
     def combined_output(self) -> str:
         parts = []

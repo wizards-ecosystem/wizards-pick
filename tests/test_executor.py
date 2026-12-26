@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import os
 import shlex
+import signal
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -57,6 +59,25 @@ def test_executor_timeout_stops_descendants():
     while _linux_process_is_running(child_pid) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert not _linux_process_is_running(child_pid)
+
+
+def test_interrupt_stops_the_command_and_keeps_its_output():
+    interrupt = threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGINT))
+    interrupt.start()
+    result = CommandExecutor(timeout=20).run("echo $$; sleep 20")
+    assert result.status == "interrupted"
+    assert not _linux_process_is_running(int(result.stdout))
+
+
+def test_detached_descendant_does_not_outlast_the_timeout():
+    started = time.monotonic()
+    result = CommandExecutor(timeout=1).run("setsid sleep 5 & echo started")
+    assert result.stdout == "started\n"
+    assert time.monotonic() - started < 3
+
+
+def test_command_cannot_read_operator_input():
+    assert CommandExecutor(timeout=5).run("readlink /proc/self/fd/0").stdout == "/dev/null\n"
 
 
 def _linux_process_is_running(pid: int) -> bool:

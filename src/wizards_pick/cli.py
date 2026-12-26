@@ -1,23 +1,20 @@
 from __future__ import annotations
 
 import argparse
+import io
 import re
+import sqlite3
 import sys
 from pathlib import Path
 
-try:
-    from rich.markdown import Markdown
-    from rich.panel import Panel
-    from rich.prompt import Confirm, Prompt
-except ImportError:  # pragma: no cover - exercised only without optional dependency.
-    print("Rich is required. Install with: python -m pip install -e .", file=sys.stderr)
-    raise
+from rich.markdown import Markdown
+from rich.panel import Panel
+from rich.prompt import Confirm, Prompt
 
 from . import __version__
-from .excerpts import excerpt
 from .executor import CommandExecutor
 from .llm import (
-    ROLE_PROMPTS,
+    REPORTER_PROMPT,
     LLMClient,
     LLMError,
     build_messages,
@@ -26,10 +23,11 @@ from .llm import (
 )
 from .methodology import format_methodology, tool_inventory
 from .models import CommandProposal, ExecutionMode, RiskLevel, Scope, Session
-from .paths import REPORTS_DIR
+from .paths import DATA_DIR, REPORTS_DIR
 from .render import (
     console,
     display_proposal,
+    literal,
     literal_panel,
     print_findings,
     print_sessions,
@@ -40,6 +38,7 @@ from .render import (
 )
 from .report import export_markdown
 from .storage import Storage
+from .text import excerpt
 
 HISTORY_FETCH_LIMIT = 200
 MODEL_OUTPUT_CONTEXT_CHARS = 32_000
@@ -65,27 +64,47 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="wizards-pick",
         description="The Wizard's Pick: a terminal assistant for authorized security testing.",
+        epilog=(
+            "Sessions are stored in .wizards-pick under the current directory unless "
+            "WIZARDS_PICK_DATA_DIR is set. Type /help inside a session for its commands."
+        ),
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    parser.add_argument("--session", help="Resume a specific session id.")
-    parser.add_argument("--new", action="store_true", help="Create a new session.")
+    choice = parser.add_mutually_exclusive_group()
+    choice.add_argument("--session", metavar="ID", help="resume a specific session")
+    choice.add_argument("--new", action="store_true", help="create a new session")
     args = parser.parse_args(argv)
 
-    storage = Storage()
-    if args.session:
-        session = storage.get_session(args.session)
-        if not session:
-            console.print(f"[red]No session found with id {args.session}[/red]")
+    if isinstance(sys.stdin, io.TextIOWrapper):
+        sys.stdin.reconfigure(errors="replace")
+    try:
+        storage = Storage()
+        session = select_session(storage, args.session, args.new)
+        if session is None:
+            print(f"No session found with id {args.session!r}", file=sys.stderr)
             return 2
-    elif args.new:
-        session = create_session_wizard(storage)
-    else:
-        session = storage.latest_session()
-        if not session or not Confirm.ask(f"Resume latest session '{session.name}'?", default=True):
-            session = create_session_wizard(storage)
-
-    chat_loop(storage, session)
+        chat_loop(storage, session)
+    except KeyboardInterrupt:
+        console.print()
+        return 130
+    except EOFError:
+        print("\nInput ended before a session was ready.", file=sys.stderr)
+        return 1
+    except (OSError, sqlite3.Error) as exc:
+        print(f"Pick cannot continue: {exc} (session data: {DATA_DIR})", file=sys.stderr)
+        return 1
     return 0
+
+
+def select_session(storage: Storage, session_id: str | None, new: bool) -> Session | None:
+    if session_id is not None:
+        return storage.get_session(session_id)
+    latest = None if new else storage.latest_session()
+    if latest is not None and Confirm.ask(
+        literal(f"Resume latest session '{latest.name}'?"), default=True
+    ):
+        return latest
+    return create_session_wizard(storage)
 
 
 def create_session_wizard(storage: Storage) -> Session:
@@ -142,15 +161,30 @@ def chat_loop(storage: Storage, session: Session) -> None:
             return
         if not text:
             continue
-        if text.startswith("/"):
-            if handle_command(text, storage, session, executor, client):
-                return
-            continue
+        try:
+            if text.startswith("/"):
+                if handle_command(text, storage, session, executor, client):
+                    return
+            else:
+                send_to_model(text, storage, session, executor, client)
+        except KeyboardInterrupt:
+            console.print("\n[yellow]Interrupted.[/yellow]")
+        except EOFError:
+            console.print()
+            return
 
-        storage.add_message(session.id, "user", text)
-        response = ask_model(storage, session, client)
-        if response:
-            process_model_response(storage, session, executor, response)
+
+def send_to_model(
+    text: str,
+    storage: Storage,
+    session: Session,
+    executor: CommandExecutor,
+    client: LLMClient,
+) -> None:
+    storage.add_message(session.id, "user", text)
+    response = ask_model(storage, session, client)
+    if response:
+        process_model_response(storage, session, executor, response)
 
 
 def handle_command(
@@ -188,16 +222,16 @@ def handle_command(
         return False
     if command == "/paste":
         pasted = read_multiline("Paste command output. End with a line containing only EOF.")
+        if not pasted.strip():
+            console.print("[yellow]Nothing pasted.[/yellow]")
+            return False
         prompt = (
             "Interpret this command output, update assessment state, and propose a useful next step.\n\n"
             "```text\n"
             f"{pasted}\n"
             "```"
         )
-        storage.add_message(session.id, "user", prompt)
-        response = ask_model(storage, session, client)
-        if response:
-            process_model_response(storage, session, executor, response)
+        send_to_model(prompt, storage, session, executor, client)
         return False
     if command == "/exec":
         if not arg.strip():
@@ -208,7 +242,6 @@ def handle_command(
             technique="User command",
             commands=[arg.strip()],
             risk_level=RiskLevel.MEDIUM,
-            scope_check="User-managed.",
             expected_outcome="Capture command output.",
             next_steps="Review output and continue.",
             category="user_command",
@@ -219,8 +252,12 @@ def handle_command(
         default_path = REPORTS_DIR / f"{_report_slug(session.name)}-{session.id[:8]}.md"
         destination = Path(arg.strip()) if arg.strip() else default_path
         summary = generate_executive_summary(storage, session, client)
-        report_path = export_markdown(storage, session, destination, executive_summary=summary)
-        console.print(f"[green]Report exported to {report_path}[/green]")
+        try:
+            report_path = export_markdown(storage, session, destination, executive_summary=summary)
+        except OSError as exc:
+            print_status("[red]Report not written:[/red]", str(exc))
+            return False
+        print_status("[green]Report exported to[/green]", str(report_path))
         return False
     if command == "/findings":
         print_findings(storage.list_findings(session.id))
@@ -264,7 +301,6 @@ def _handle_mode(arg: str, storage: Storage, session: Session) -> None:
 
 
 def ask_model(storage: Storage, session: Session, client: LLMClient) -> str:
-    # History is approximately budgeted to the configured context window.
     history = storage.list_messages(session.id, limit=HISTORY_FETCH_LIMIT)
     messages = build_messages(session.scope, history)
     console.print("[bold magenta]assistant[/bold magenta]")
@@ -275,26 +311,26 @@ def ask_model(storage: Storage, session: Session, client: LLMClient) -> str:
             stream_chunk(chunk)
         console.print()
     except LLMError as exc:
-        console.print(f"[red]{exc}[/red]")
+        print_status("\n[red]Model error:[/red]", str(exc))
         console.print(
-            "Check that your local model server is running and exposes /chat/completions."
+            "Your message is saved. Check that the model server is running and exposes "
+            "/chat/completions, then send another message."
         )
         return ""
 
     response = "".join(chunks).strip()
     if response:
         storage.add_message(session.id, "assistant", response)
+    else:
+        console.print("[yellow]The model returned an empty reply.[/yellow]")
     return response
 
 
 def generate_executive_summary(storage: Storage, session: Session, client: LLMClient) -> str | None:
-    """Run the same model in its REPORTER role over the recorded findings."""
     findings = storage.list_findings(session.id)
     if not findings:
-        return None  # nothing validated to summarize; template report still exports.
+        return None
 
-    # Findings-only digest: feeding the command timeline invites the model to
-    # invent commands/output, so the faithful timeline is left to the template.
     digest_lines = ["Findings:"]
     for finding in findings:
         digest_lines.append(
@@ -303,14 +339,14 @@ def generate_executive_summary(storage: Storage, session: Session, client: LLMCl
         )
 
     messages = build_messages(
-        session.scope, [], user_text="\n".join(digest_lines), system_prompt=ROLE_PROMPTS["reporter"]
+        session.scope, [], user_text="\n".join(digest_lines), system_prompt=REPORTER_PROMPT
     )
     chunks: list[str] = []
     try:
         for chunk in client.chat(messages):
             chunks.append(chunk)
     except LLMError as exc:
-        console.print(f"[yellow]Executive summary skipped: {exc}[/yellow]")
+        print_status("[yellow]Executive summary skipped:[/yellow]", str(exc))
         return None
     return "".join(chunks).strip() or None
 
@@ -359,13 +395,12 @@ def run_proposal(
 
     for command in proposal.commands:
         console.print(literal_panel(command, title="Executing", border_style="yellow"))
-        result = executor.run(command)
-        if result.timed_out:
-            status = "timeout"
-        elif result.output_truncated:
-            status = "output_limit"
-        else:
-            status = f"exit_{result.exit_code}"
+        try:
+            result = executor.run(command)
+        except (OSError, ValueError) as exc:
+            print_status("[red]Command could not start:[/red]", str(exc))
+            return
+        status = result.status
         storage.add_command_run(session.id, proposal.to_dict(), result.to_dict(), status)
         storage.add_event(session.id, "command_executed", {"command": command, "status": status})
         output = result.combined_output()
@@ -384,6 +419,8 @@ def run_proposal(
             "```"
         )
         storage.add_message(session.id, "user", prompt)
+        if result.interrupted:
+            return
 
 
 def _prompt_mode(default: ExecutionMode) -> ExecutionMode:
@@ -402,7 +439,3 @@ def _split_csv(value: str) -> list[str]:
 def _report_slug(value: str) -> str:
     slug = re.sub(r"[^a-z0-9._-]+", "-", value.lower()).strip(".-_")
     return slug or "session"
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

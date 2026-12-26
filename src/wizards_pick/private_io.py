@@ -7,7 +7,6 @@ from typing import TextIO
 
 
 def ensure_private_directory(path: Path) -> None:
-    """Create an owner-only directory and reject unsafe existing objects."""
     if path.is_symlink():
         raise OSError(f"Refusing symlinked private directory: {path}")
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -20,7 +19,6 @@ def ensure_private_directory(path: Path) -> None:
 
 
 def ensure_private_file(path: Path) -> None:
-    """Create or harden an owner-only regular file without following symlinks."""
     flags = os.O_RDWR | os.O_CREAT
     flags |= getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags, 0o600)
@@ -36,7 +34,6 @@ def ensure_private_file(path: Path) -> None:
 
 
 def open_private_text(path: Path) -> TextIO:
-    """Open a regular text file for replacement with mode 0600."""
     if path.is_symlink():
         raise OSError(f"Refusing symlinked output file: {path}")
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
@@ -56,7 +53,6 @@ def open_private_text(path: Path) -> TextIO:
 
 
 def harden_existing_file(path: Path) -> None:
-    """Apply owner-only mode to an existing regular file."""
     if path.exists():
         ensure_private_file(path)
 

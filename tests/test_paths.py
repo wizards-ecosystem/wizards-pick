@@ -5,22 +5,15 @@ import os
 import subprocess
 import sys
 
-from wizards_pick.paths import PROJECT_DATA_DIR
-
-
-def test_project_data_dir_uses_branded_name() -> None:
-    assert PROJECT_DATA_DIR.name == ".wizards-pick"
-
 
 def test_project_data_dir_defaults_to_current_working_directory(tmp_path) -> None:
     env = os.environ.copy()
-    for name in ("WIZARDS_PICK_PROJECT_ROOT", "WIZARDS_PICK_DATA_DIR"):
-        env.pop(name, None)
+    env.pop("WIZARDS_PICK_DATA_DIR", None)
     result = subprocess.run(
         [
             sys.executable,
             "-c",
-            "from wizards_pick.paths import PROJECT_DATA_DIR; print(PROJECT_DATA_DIR)",
+            "from wizards_pick.paths import DATA_DIR; print(DATA_DIR)",
         ],
         check=True,
         capture_output=True,
@@ -36,7 +29,6 @@ def test_branded_environment_overrides() -> None:
     env.update(
         {
             "WIZARDS_PICK_MODEL": "test-model",
-            "WIZARDS_PICK_OLLAMA_HOST": "127.0.0.1:4242",
             "WIZARDS_PICK_URL": "http://127.0.0.1:4242/custom",
             "WIZARDS_PICK_CONTEXT_TOKENS": "4096",
             "WIZARDS_PICK_RESPONSE_TOKENS": "512",
@@ -47,9 +39,8 @@ import json
 from wizards_pick import paths
 
 print(json.dumps({
-    "model": paths.LOCAL_LLM_MODEL,
-    "host": paths.LOCAL_OLLAMA_HOST,
-    "url": paths.LOCAL_LLM_URL,
+    "model": paths.MODEL,
+    "url": paths.MODEL_URL,
     "context": paths.CONTEXT_WINDOW_TOKENS,
     "response": paths.RESPONSE_RESERVE_TOKENS,
 }))
@@ -65,7 +56,6 @@ print(json.dumps({
 
     assert json.loads(result.stdout) == {
         "model": "test-model",
-        "host": "127.0.0.1:4242",
         "url": "http://127.0.0.1:4242/custom",
         "context": 4096,
         "response": 512,
@@ -92,3 +82,15 @@ def test_response_reserve_cannot_exceed_context_window() -> None:
         text=True,
     )
     assert result.stdout.strip() == "99"
+
+
+def test_invalid_number_setting_is_reported() -> None:
+    result = subprocess.run(
+        [sys.executable, "-m", "wizards_pick", "--version"],
+        capture_output=True,
+        env={**os.environ, "WIZARDS_PICK_CONTEXT_TOKENS": "32k"},
+        text=True,
+    )
+    assert result.returncode == 1
+    assert "WIZARDS_PICK_CONTEXT_TOKENS must be a positive integer" in result.stderr
+    assert "Traceback" not in result.stderr

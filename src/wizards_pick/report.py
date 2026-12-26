@@ -4,10 +4,10 @@ import json
 import re
 from pathlib import Path
 
-from .excerpts import excerpt
 from .models import Finding, Session
 from .private_io import open_private_text
 from .storage import Storage
+from .text import excerpt, visible
 
 
 def export_markdown(
@@ -18,8 +18,8 @@ def export_markdown(
 ) -> Path:
     destination = Path(path).expanduser()
     destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    commands = storage.list_command_runs(session.id, limit=None)
-    events = storage.list_events(session.id, limit=None)
+    commands = storage.list_command_runs(session.id)
+    events = storage.list_events(session.id)
     findings = storage.list_findings(session.id)
 
     lines: list[str] = [
@@ -114,7 +114,7 @@ def export_markdown(
     lines.append("")
 
     with open_private_text(destination) as report:
-        report.write("\n".join(lines))
+        report.write(visible("\n".join(lines)))
     return destination
 
 

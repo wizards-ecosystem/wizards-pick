@@ -1,13 +1,3 @@
-"""Terminal rendering helpers built on Rich.
-
-Everything the model or a command emits is *untrusted text* for Rich's markup
-parser: pentest output is full of sequences like ``[+]``, ``[*]``, and
-``[1-1000]`` that Rich would try to read as markup tags and reject with a
-``MarkupError`` mid-session. These helpers render all dynamic content literally
-(via :class:`rich.text.Text`), so only the static labels we author ever carry
-markup. Keeping every renderer here also keeps ``cli.py`` focused on flow.
-"""
-
 from __future__ import annotations
 
 from rich.console import Console
@@ -17,8 +7,13 @@ from rich.text import Text
 
 from .methodology import ToolStatus
 from .models import CommandProposal, Finding, Session
+from .text import visible
 
 console = Console()
+
+
+def literal(value: str) -> Text:
+    return Text(visible(value))
 
 
 def literal_panel(
@@ -28,32 +23,29 @@ def literal_panel(
     border_style: str = "#75c8ba",
     expand: bool = True,
 ) -> Panel:
-    """A panel whose body is rendered literally and never parsed as Rich markup."""
-    return Panel(Text(content), title=title, border_style=border_style, expand=expand)
+    return Panel(literal(content), title=title, border_style=border_style, expand=expand)
 
 
 def stream_chunk(chunk: str) -> None:
-    """Write a streamed model chunk verbatim with no markup or syntax highlighting."""
-    console.print(chunk, end="", markup=False, highlight=False, soft_wrap=True)
+    console.print(literal(chunk), end="", soft_wrap=True)
 
 
 def print_status(prefix_markup: str, value: str) -> None:
-    """Print a styled prefix followed by an untrusted, literal value."""
-    console.print(prefix_markup, Text(value))
+    console.print(prefix_markup, literal(value))
 
 
 def display_proposal(proposal: CommandProposal) -> None:
     table = Table(title="Command proposal")
     table.add_column("Field", style="#75c8ba")
     table.add_column("Value")
-    table.add_row("Phase", Text(proposal.phase))
-    table.add_row("Technique", Text(proposal.technique))
-    table.add_row("Category", Text(proposal.category))
-    table.add_row("Risk", Text(proposal.risk_level.value))
-    table.add_row("Estimated time", Text(proposal.estimated_time))
-    table.add_row("Impact", Text(proposal.impact))
-    table.add_row("Expected", Text(proposal.expected_outcome))
-    table.add_row("Next", Text(proposal.next_steps))
+    table.add_row("Phase", literal(proposal.phase))
+    table.add_row("Technique", literal(proposal.technique))
+    table.add_row("Category", literal(proposal.category))
+    table.add_row("Risk", literal(proposal.risk_level.value))
+    table.add_row("Estimated time", literal(proposal.estimated_time))
+    table.add_row("Impact", literal(proposal.impact))
+    table.add_row("Expected", literal(proposal.expected_outcome))
+    table.add_row("Next", literal(proposal.next_steps))
     console.print(table)
     for index, command in enumerate(proposal.commands, start=1):
         console.print(literal_panel(command, title=f"Command {index}"))
@@ -69,9 +61,9 @@ def print_findings(findings: list[Finding]) -> None:
     table.add_column("Classification")
     for finding in findings:
         table.add_row(
-            Text(finding.title),
-            Text(finding.severity.value),
-            Text(finding.classification or "n/a"),
+            literal(finding.title),
+            literal(finding.severity.value),
+            literal(finding.classification or "n/a"),
         )
     console.print(table)
 
@@ -88,11 +80,11 @@ def print_sessions(sessions: list[Session]) -> None:
     table.add_column("Targets")
     for item in sessions:
         table.add_row(
-            Text(item.id),
-            Text(item.name),
-            Text(item.mode.value),
-            Text(item.updated_at),
-            Text(", ".join(item.scope.authorized_targets) or "none"),
+            literal(item.id),
+            literal(item.name),
+            literal(item.mode.value),
+            literal(item.updated_at),
+            literal(", ".join(item.scope.authorized_targets) or "none"),
         )
     console.print(table)
 
@@ -105,12 +97,13 @@ def print_tools(statuses: list[ToolStatus]) -> None:
     table.add_column("Path")
     for item in statuses:
         status = "[green]installed[/green]" if item.installed else "[yellow]missing[/yellow]"
-        table.add_row(Text(item.category), Text(item.name), status, Text(item.path or "n/a"))
+        table.add_row(
+            literal(item.category), literal(item.name), status, literal(item.path or "n/a")
+        )
     console.print(table)
 
 
 def read_multiline(prompt: str) -> str:
-    """Read lines from stdin until a line containing only ``EOF``."""
     console.print(prompt)
     lines: list[str] = []
     while True:

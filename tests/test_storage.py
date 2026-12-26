@@ -105,9 +105,7 @@ def test_storage_isolates_by_session(storage: Storage, scope: Scope):
     assert storage.list_messages(b.id) == []
 
 
-def test_unlimited_event_and_command_queries_return_full_history(
-    storage: Storage, session: Session
-):
+def test_event_and_command_queries_return_full_history(storage: Storage, session: Session):
     proposal = CommandProposal.from_payload({"commands": ["true"]})
     result = CommandResult(
         command="true", exit_code=0, stdout="", stderr="", started_at="t0", completed_at="t1"
@@ -116,10 +114,8 @@ def test_unlimited_event_and_command_queries_return_full_history(
         storage.add_event(session.id, "sample", {"index": index})
         storage.add_command_run(session.id, proposal.to_dict(), result.to_dict(), "exit_0")
 
-    assert len(storage.list_events(session.id)) == 200
-    assert len(storage.list_events(session.id, limit=None)) == 205
-    assert len(storage.list_command_runs(session.id)) == 200
-    assert len(storage.list_command_runs(session.id, limit=None)) == 205
+    assert len(storage.list_events(session.id)) == 205
+    assert len(storage.list_command_runs(session.id)) == 205
 
 
 def test_storage_files_are_owner_only(storage: Storage):

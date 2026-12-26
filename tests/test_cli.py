@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+
 import pytest
 
-from wizards_pick import cli
+from wizards_pick import __version__, cli
 from wizards_pick.executor import CommandExecutor
 from wizards_pick.models import CommandResult, ExecutionMode, Scope
 from wizards_pick.storage import Storage
@@ -54,5 +58,38 @@ def test_version_flag_does_not_initialize_storage(capsys, tmp_path, monkeypatch)
     with pytest.raises(SystemExit) as exc:
         cli.main(["--version"])
     assert exc.value.code == 0
-    assert "wizards-pick 0.2.0" in capsys.readouterr().out
+    assert f"wizards-pick {__version__}" in capsys.readouterr().out
     assert not (tmp_path / ".wizards-pick").exists()
+
+
+def _run_pick(data_dir, stdin: str, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "wizards_pick", *args],
+        input=stdin,
+        capture_output=True,
+        env={**os.environ, "WIZARDS_PICK_DATA_DIR": str(data_dir)},
+        text=True,
+    )
+
+
+def test_unusable_database_is_reported(tmp_path):
+    (tmp_path / "sessions.sqlite").write_text("not a database " * 100)
+    result = _run_pick(tmp_path, "")
+    assert result.returncode == 1
+    assert "file is not a database" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_input_ending_during_setup_is_reported(tmp_path):
+    result = _run_pick(tmp_path, "name\n", "--new")
+    assert result.returncode == 1
+    assert "Input ended" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_session_survives_unwritable_report_and_resumes(tmp_path):
+    Storage(tmp_path / "sessions.sqlite").create_session("a[/b]", ExecutionMode.MANUAL, Scope())
+    result = _run_pick(tmp_path, "y\n/report /\n/timeout\n/exit\n")
+    assert result.returncode == 0
+    assert "Report not written" in result.stdout
+    assert "Current command timeout" in result.stdout

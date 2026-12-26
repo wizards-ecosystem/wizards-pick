@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import http.client
 import json
+
+import pytest
 
 from wizards_pick import llm
 from wizards_pick.llm import (
@@ -17,8 +20,6 @@ from wizards_pick.paths import RESPONSE_RESERVE_TOKENS
 
 
 class _FakeResponse:
-    """Minimal stand-in for an HTTP response: a context manager over byte lines."""
-
     def __init__(self, lines: list[bytes]):
         self._lines = lines
 
@@ -140,13 +141,6 @@ def test_build_messages_structure_and_current_turn(scope: Scope):
     assert messages[-1] == {"role": "user", "content": "next?"}
 
 
-def test_build_messages_without_budget_keeps_everything(scope: Scope):
-    history = [{"role": "user", "content": "x" * 500_000}]
-    messages = build_messages(scope, history, budget=False)
-    assert len(messages) == 3  # 2 system + 1 history, untrimmed
-    assert len(messages[2]["content"]) == 500_000
-
-
 def test_build_messages_with_budget_trims_oversized_history(scope: Scope):
     history = [{"role": "user", "content": "x" * 5_000_000}]
     messages = build_messages(scope, history)
@@ -196,6 +190,27 @@ def test_llmclient_raises_llmerror_on_connection_failure():
         assert "Could not reach model server" in str(exc)
     else:  # pragma: no cover - the call above must raise
         raise AssertionError("expected LLMError")
+
+
+@pytest.mark.parametrize(
+    "opener",
+    [
+        _FakeOpener(error=http.client.RemoteDisconnected("closed")),
+        _FakeOpener(_FakeResponse([b'data: {"error":{"message":"out of memory"}}\n'])),
+        _FakeOpener(_FakeResponse([b"data: [1,2]\n"])),
+        _FakeOpener(_FakeResponse([b'data: {"choices":[{"delta":{"content":"cut"}}]}\n'])),
+    ],
+    ids=["disconnected", "error event", "malformed event", "truncated"],
+)
+def test_llmclient_reports_broken_replies(opener):
+    with pytest.raises(llm.LLMError):
+        list(LLMClient(opener=opener).chat([{"role": "user", "content": "hi"}]))
+
+
+@pytest.mark.parametrize("url", ["nonsense", "http://[::1"])
+def test_llmclient_reports_unusable_url(url):
+    with pytest.raises(llm.LLMError):
+        list(LLMClient(url=url).chat([]))
 
 
 def test_loopback_url_detection():
