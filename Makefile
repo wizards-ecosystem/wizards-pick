@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 PYTHON ?= python3
 
-.PHONY: help install dev run check lint format typecheck test build release-check clean model-serve model-build tools
+.PHONY: help install dev run check lint format format-check typecheck test build release-check clean model-serve model-build
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \

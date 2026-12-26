@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "wizards-pick"
-description = "Local-first terminal chat assistant for authorized security testing."
+description = "Terminal assistant for authorized security testing: a local model proposes commands, you choose how they run, and the session exports as a report."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -13,7 +13,7 @@ authors = [{ name = "Isaac Limb" }]
 dynamic = ["version"]
 keywords = ["authorized-security-testing", "ollama", "pentesting", "terminal"]
 classifiers = [
-  "Development Status :: 3 - Alpha",
+  "Development Status :: 4 - Beta",
   "Environment :: Console",
   "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3 :: Only",
@@ -42,9 +42,6 @@ dev = [
   "mypy>=1.11",
   "build>=1.2.2",
   "twine>=6.1",
-]
-rope = [
-  "gguf>=0.17",
 ]
 
 [project.scripts]

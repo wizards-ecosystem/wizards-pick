@@ -17,13 +17,9 @@ BASE_URL="http://$HOST"
 OLLAMA_VERSION="v0.31.1"
 MODEL_REVISION="dcfd1c6fa3bfae69365e898cc394d3227e0a95a2"
 
-# Local pentest model build inputs. The GGUF is fetched into the repo and the
-# `deephat` tag is created from scripts/DeepHat.Modelfile (pins num_ctx 32768).
 MODELFILE="$ROOT/scripts/DeepHat.Modelfile"
 GGUF_DIR="$DATA_DIR/ollama/gguf"
 GGUF_PATH="$GGUF_DIR/DeepHat-V1-7B.Q8_0.gguf"
-# Q8_0 GGUF of DeepHat-V1-7B (~8.1 GB). The default is pinned to an immutable
-# repository revision and checksum. Override both variables for another build.
 DEFAULT_GGUF_URL="https://huggingface.co/mradermacher/DeepHat-V1-7B-GGUF/resolve/$MODEL_REVISION/DeepHat-V1-7B.Q8_0.gguf"
 DEFAULT_GGUF_SHA256="56543c5c419205bb1024597193bc5258334be31d15cab823c3338810d3858f2f"
 DEEPHAT_GGUF_URL="${DEEPHAT_GGUF_URL:-$DEFAULT_GGUF_URL}"
@@ -41,14 +37,10 @@ export XDG_CONFIG_HOME="$DATA_DIR/config"
 export XDG_DATA_HOME="$DATA_DIR/share"
 export OLLAMA_HOST="$HOST"
 export OLLAMA_MODELS="$MODELS_DIR"
-# Single local user + single model: keep it resident and give the whole GPU and
-# the full 32K context to one slot (no context splitting across parallel slots).
 export OLLAMA_KEEP_ALIVE="30m"
 export OLLAMA_MAX_LOADED_MODELS="1"
 export OLLAMA_NUM_PARALLEL="1"
-# The f16 KV cache uses about 1.8 GB at the 32K window. With Q8_0 weights, the
-# configured model fits a 16 GB GPU in the tested setup. q8_0 reduces KV memory
-# if a different context or hardware configuration needs more capacity.
+# q8_0 roughly halves the 1.8 GB cache if the model does not fit a smaller GPU.
 export OLLAMA_FLASH_ATTENTION="1"
 export OLLAMA_KV_CACHE_TYPE="f16"
 
@@ -131,6 +123,7 @@ install_local() {
     exit 1
   fi
   "$BIN_DIR/ollama" --version
+  rm -f "$archive"
 }
 
 extract_archive() {
@@ -199,33 +192,19 @@ fetch_gguf() {
     echo "Verified existing GGUF: $GGUF_PATH"
     return 0
   fi
-  if [[ -z "$DEEPHAT_GGUF_URL" ]]; then
-    echo "DEEPHAT_GGUF_URL is empty. Unset it to use the default, or point it at a" >&2
-    echo "Q8_0 GGUF of DeepHat-V1-7B (default: mradermacher/DeepHat-V1-7B-GGUF)." >&2
-    exit 1
-  fi
-  if [[ -z "$DEEPHAT_GGUF_SHA256" ]]; then
-    echo "DEEPHAT_GGUF_SHA256 is required." >&2
-    exit 1
-  fi
   validate_gguf_checksum
   mkdir -p "$GGUF_DIR"
-  local download
   download="$(mktemp "$GGUF_DIR/.DeepHat-V1-7B.Q8_0.gguf.XXXXXX")"
-  trap 'rm -f "${download:-}"' RETURN
+  trap 'rm -f "$download"' EXIT
   curl --fail --location --show-error --retry 3 --retry-all-errors \
     --output "$download" "$DEEPHAT_GGUF_URL"
   printf '%s  %s\n' "$DEEPHAT_GGUF_SHA256" "$download" | sha256sum -c -
   mv "$download" "$GGUF_PATH"
-  trap - RETURN
+  trap - EXIT
   echo "GGUF saved to $GGUF_PATH"
 }
 
 verify_gguf() {
-  if [[ -z "$DEEPHAT_GGUF_SHA256" ]]; then
-    echo "DEEPHAT_GGUF_SHA256 is required." >&2
-    exit 1
-  fi
   validate_gguf_checksum
   printf '%s  %s\n' "$DEEPHAT_GGUF_SHA256" "$GGUF_PATH" | sha256sum -c -
 }
@@ -252,8 +231,6 @@ create_model() {
     wait_for_server
   fi
 
-  # ollama resolves the Modelfile's relative FROM against the Modelfile's own
-  # directory (scripts/), so the path in DeepHat.Modelfile is relative to scripts/.
   "$ollama_bin" create "$MODEL" -f "$MODELFILE"
 
   if [[ -n "$server_pid" ]]; then
@@ -304,8 +281,11 @@ case "${1:-}" in
     printf 'ollama_home=%s\n' "$HOME_DIR"
     printf 'host=%s\n' "$HOST"
     ;;
-  *)
+  help | -h | --help)
     usage
+    ;;
+  *)
+    usage >&2
     exit 2
     ;;
 esac

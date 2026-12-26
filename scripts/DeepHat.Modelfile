@@ -1,36 +1,12 @@
-# Project-local build of the pentest model.
-# Registered as `deephat` by: scripts/ollama-local.sh create
-# The GGUF is fetched into the repo by: scripts/ollama-local.sh fetch-gguf
-#
-# num_ctx pins the context window in-repo so it travels with the checkout and
-# does not depend on any server-wide runtime override. 32768 is the model's
-# native trained window (Qwen2.5-Coder-7B base). Going higher is possible on this
-# 16 GB GPU memory-wise, but needs rope-scaling (YaRN/NTK) because the weights
-# were not trained past 32K; without it, attention degrades past the window. See
-# the commented rope block at the bottom to experiment with 64K.
-# NOTE: ollama resolves a relative FROM against the Modelfile's own directory
-# (scripts/), so this path is written relative to that directory.
+# Ollama resolves this path against the scripts/ directory.
 FROM ../.wizards-pick/ollama/gguf/DeepHat-V1-7B.Q8_0.gguf
 
-# Request GPU offload. The 7B Q8_0 weights are about 8.1 GB and the 32K f16 KV
-# cache is about 1.8 GB in the tested 16 GB GPU setup.
+# 32768 is the trained window of the Qwen2.5-Coder-7B base; larger values degrade output.
 PARAMETER num_ctx 32768
 PARAMETER num_gpu 999
-# Cap generation so the model can't run away (it produced 200 KB once). Raised to
-# 2048 so richer plans / multi-step rationale + JSON are not truncated mid-answer.
 PARAMETER num_predict 2048
-# Low temperature keeps command choices deterministic and on-task.
 PARAMETER temperature 0.15
 PARAMETER top_p 0.9
 PARAMETER min_p 0.02
-# repeat_penalty stays gentle: a coder model emits legitimately repeated tokens
-# (flags, JSON keys, paths), so an aggressive penalty hurts command fidelity.
-# num_predict provides the runaway-output bound.
+# Commands and JSON repeat tokens legitimately, so a stronger penalty corrupts them.
 PARAMETER repeat_penalty 1.05
-
-# --- Optional: extend context past the native 32K (experimental) ---
-# Qwen2.5-Coder-7B was trained at 32K; to use a larger window without garbage
-# output you must rope-scale. Linear (PI) scaling via rope_frequency_scale is the
-# only lever ollama exposes here. For ~64K, set num_ctx 65536 above and uncomment:
-#   PARAMETER rope_frequency_scale 0.5
-# Expect some short-context quality loss; rebuild the tag after changing it.
