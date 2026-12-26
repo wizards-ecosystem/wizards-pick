@@ -11,6 +11,16 @@ def utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
+def _is_utf8_text(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 class ExecutionMode(StrEnum):
     MANUAL = "manual"
     ASSISTED = "assisted"
@@ -110,7 +120,7 @@ class CommandProposal:
         commands = payload.get("commands") or payload.get("command")
         if isinstance(commands, str):
             commands = [commands]
-        if not isinstance(commands, list) or not all(isinstance(item, str) for item in commands):
+        if not isinstance(commands, list) or not all(_is_utf8_text(item) for item in commands):
             commands = []
         return cls(
             phase=str(payload.get("phase", "Recon")),
@@ -160,7 +170,7 @@ class CommandResult:
             parts.append(self.stdout.strip())
         if self.stderr:
             parts.append(self.stderr.strip())
-        return "\n".join(parts).strip()
+        return "\n".join(parts).strip().replace("\r\n", "\n")
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

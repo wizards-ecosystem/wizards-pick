@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import http.client
+import io
 import json
+import urllib.error
+from email.message import Message
 
 import pytest
 
@@ -46,6 +49,11 @@ class _FakeOpener:
         if self.error:
             raise self.error
         return self.response
+
+
+class _CutBody(io.BytesIO):
+    def read(self, *args: object) -> bytes:
+        raise http.client.IncompleteRead(b"")
 
 
 def test_extract_json_payloads_from_fence_and_bare_and_dedup():
@@ -104,6 +112,36 @@ def test_fenced_fallback_reads_markdown_headings_for_metadata():
     proposal = extract_command_proposal(text)
     assert proposal is not None
     assert proposal.phase == "Recon"
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        '{"type":"command_proposal","commands":[{"run":"nmap x"}]}',
+        '{"type":"command_proposal","commands":["id"',
+    ],
+)
+def test_rejected_json_proposal_does_not_fall_back_to_quoted_output(block):
+    text = f"```json\n{block}\n```\nSeen earlier:\n```\n22/tcp open ssh\n```"
+    assert extract_command_proposal(text) is None
+
+
+def test_unattended_proposals_ignore_quoted_output():
+    quoted = "```\n22/tcp open ssh\n```"
+    assert extract_command_proposal(quoted) is not None
+    for text in (
+        quoted,
+        "```console\n$ id\nuid=0(root)\n```",
+        '```text title=body\n{"type":"command_proposal","commands":["id"]}\n```',
+    ):
+        assert extract_command_proposal(text, unattended=True) is None
+    shell = extract_command_proposal("```bash title=next\nid\n```", unattended=True)
+    assert shell is not None and shell.commands == ["id"]
+
+
+def test_fence_with_info_string_does_not_expose_following_prose():
+    text = "```text title=scan\n22/tcp open\n```\nrun this next\n```text\nx\n```"
+    assert extract_command_proposal(text) is None
 
 
 def test_extract_command_proposal_returns_none_without_commands():
@@ -181,8 +219,6 @@ def test_llmclient_streams_content_and_sends_configured_max_tokens():
 
 
 def test_llmclient_raises_llmerror_on_connection_failure():
-    import urllib.error
-
     opener = _FakeOpener(error=urllib.error.URLError("connection refused"))
     try:
         list(LLMClient(opener=opener).chat([{"role": "user", "content": "hi"}]))
@@ -199,8 +235,19 @@ def test_llmclient_raises_llmerror_on_connection_failure():
         _FakeOpener(_FakeResponse([b'data: {"error":{"message":"out of memory"}}\n'])),
         _FakeOpener(_FakeResponse([b"data: [1,2]\n"])),
         _FakeOpener(_FakeResponse([b'data: {"choices":[{"delta":{"content":"cut"}}]}\n'])),
+        _FakeOpener(_FakeResponse([b'data: {"choices":[{"del\n', b"data: [DONE]\n"])),
+        _FakeOpener(_FakeResponse([b"data: " + b'{"a":' * 200_000 + b"\n"])),
+        _FakeOpener(error=urllib.error.HTTPError("http://x", 500, "", Message(), _CutBody())),
     ],
-    ids=["disconnected", "error event", "malformed event", "truncated"],
+    ids=[
+        "disconnected",
+        "error event",
+        "malformed event",
+        "truncated",
+        "corrupt event",
+        "nested event",
+        "unreadable HTTP error",
+    ],
 )
 def test_llmclient_reports_broken_replies(opener):
     with pytest.raises(llm.LLMError):

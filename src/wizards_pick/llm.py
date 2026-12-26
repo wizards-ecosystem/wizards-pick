@@ -12,7 +12,6 @@ from collections.abc import Iterable
 from .context import budget_messages
 from .models import CommandProposal, Finding, Scope
 from .paths import MODEL, MODEL_URL, RESPONSE_RESERVE_TOKENS
-from .text import excerpt
 
 SYSTEM_PROMPT = """Local terminal pentest copilot for authorized assessments. Be direct and \
 technical. Give ONE strong next command using real, standard Kali tools; never invent tools and \
@@ -80,11 +79,7 @@ class LLMClient:
                 combined += chunk
                 yield chunk
             if self._finish_reason not in {"length", "max_tokens"}:
-                if (
-                    attempt > 0
-                    and "```json" in combined.lower()
-                    and not extract_json_payloads(combined)
-                ):
+                if attempt > 0 and _ends_with_broken_json(combined):
                     raise LLMError(
                         "Model returned incomplete structured output; no proposal accepted"
                     )
@@ -119,8 +114,7 @@ class LLMClient:
             with self._opener.open(request, timeout=self.timeout) as response:
                 yield from self._stream_response(response)
         except urllib.error.HTTPError as exc:
-            detail = excerpt(exc.read().decode("utf-8", errors="replace"), 2000)
-            raise LLMError(f"Model server returned HTTP {exc.code}: {detail}") from exc
+            raise LLMError(f"Model server returned HTTP {exc.code}: {_error_body(exc)}") from exc
         except urllib.error.URLError as exc:
             raise LLMError(f"Could not reach model server {self.url}: {exc.reason}") from exc
         except TimeoutError as exc:
@@ -131,26 +125,31 @@ class LLMClient:
     def _stream_response(self, response) -> Iterable[str]:
         for raw_line in response:
             line = raw_line.decode("utf-8", errors="replace").strip()
-            if line.startswith("data:"):
-                line = line[5:].strip()
+            if not line.startswith("data:"):
+                continue
+            line = line[5:].strip()
             if line == "[DONE]":
                 return
             try:
                 data = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            try:
                 if data.get("error"):
                     raise LLMError(f"Model server reported an error: {data['error']}")
                 choice = (data.get("choices") or [{}])[0]
                 content = (choice.get("delta") or {}).get("content")
                 self._finish_reason = choice.get("finish_reason") or self._finish_reason
-            except (AttributeError, LookupError, TypeError) as exc:
+            except (AttributeError, LookupError, TypeError, ValueError, RecursionError) as exc:
                 raise LLMError("Model server sent a malformed stream event") from exc
             if content:
                 yield str(content).encode("utf-8", errors="replace").decode("utf-8")
         if not self._finish_reason:
             raise LLMError("Model reply ended before it was complete; no proposal accepted")
+
+
+def _error_body(error: urllib.error.HTTPError) -> str:
+    try:
+        return error.read(4000).decode("utf-8", errors="replace")
+    except (OSError, http.client.HTTPException):
+        return "the error body could not be read"
 
 
 class _RejectRedirects(urllib.request.HTTPRedirectHandler):
@@ -213,8 +212,13 @@ def extract_json_payloads(text: str) -> list[dict]:
 
 # Small models often drop the requested JSON and put the command in a shell fence.
 _MD_HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*$")
-_CODE_FENCE_RE = re.compile(r"```([\w+-]*)[ \t]*\n(.*?)```", re.DOTALL)
-_COMMAND_FENCE_LANGS = {"", "bash", "sh", "shell", "zsh", "console", "cmd", "powershell"}
+_CODE_FENCE_RE = re.compile(
+    r"^[ \t]*(?P<ticks>`{3,})(?P<info>[^`\n]*)\n(?P<body>.*?)"
+    r"(?:^[ \t]*(?P<close>(?P=ticks)`*)[ \t\r]*$|\Z)",
+    re.DOTALL | re.MULTILINE,
+)
+_SHELL_LANGS = {"bash", "sh", "shell", "zsh"}
+_REVIEWED_LANGS = {*_SHELL_LANGS, "", "console", "cmd", "powershell"}
 _MD_FIELD_MAP = {
     "phase": "phase",
     "technique": "technique",
@@ -228,18 +232,33 @@ _MD_FIELD_MAP = {
 }
 
 
+def _fence_language(fence: re.Match[str]) -> str:
+    return (fence["info"].split() or [""])[0].lower()
+
+
+def _ends_with_broken_json(text: str) -> bool:
+    fences = [item for item in _CODE_FENCE_RE.finditer(text) if _fence_language(item) == "json"]
+    if not fences:
+        return False
+    try:
+        json.loads(fences[-1]["body"])
+    except (ValueError, RecursionError):
+        return True
+    return not fences[-1]["close"]
+
+
 def _looks_like_prose(line: str) -> bool:
     words = line.split()
     return len(words) >= 6 and line[:1].isupper() and line.rstrip().endswith((".", ":", "?"))
 
 
-def _first_command_fence(text: str) -> list[str]:
-    for lang, body in _CODE_FENCE_RE.findall(text):
-        if lang.lower() not in _COMMAND_FENCE_LANGS:
+def _first_command_fence(text: str, languages: set[str]) -> list[str]:
+    for fence in _CODE_FENCE_RE.finditer(text):
+        if not fence["close"] or _fence_language(fence) not in languages:
             continue
         commands: list[str] = []
         pending = ""
-        for line in body.splitlines():
+        for line in fence["body"].splitlines():
             stripped = line.rstrip()
             content = stripped.strip()
             if not content or content.startswith("#") or _looks_like_prose(content):
@@ -256,8 +275,8 @@ def _first_command_fence(text: str) -> list[str]:
     return []
 
 
-def _parse_fenced_proposal(text: str) -> dict | None:
-    commands = _first_command_fence(text)
+def _parse_fenced_proposal(text: str, languages: set[str]) -> dict | None:
+    commands = _first_command_fence(text, languages)
     if not commands:
         return None
     payload: dict = {"type": "command_proposal", "commands": commands}
@@ -284,18 +303,19 @@ def _parse_fenced_proposal(text: str) -> dict | None:
     return payload
 
 
-def extract_command_proposal(text: str) -> CommandProposal | None:
-    for payload in extract_json_payloads(text):
-        if payload.get("type") == "command_proposal":
+def extract_command_proposal(text: str, *, unattended: bool = False) -> CommandProposal | None:
+    json_blocks = [
+        fence["body"] for fence in _CODE_FENCE_RE.finditer(text) if _fence_language(fence) == "json"
+    ]
+    for payload in extract_json_payloads("\n".join(json_blocks) if unattended else text):
+        if payload["type"] == "command_proposal":
             proposal = CommandProposal.from_payload(payload)
             if proposal.commands:
                 return proposal
-    fenced_payload = _parse_fenced_proposal(text)
-    if fenced_payload:
-        proposal = CommandProposal.from_payload(fenced_payload)
-        if proposal.commands:
-            return proposal
-    return None
+    if json_blocks or '"command_proposal"' in text:
+        return None
+    fenced_payload = _parse_fenced_proposal(text, _SHELL_LANGS if unattended else _REVIEWED_LANGS)
+    return CommandProposal.from_payload(fenced_payload) if fenced_payload else None
 
 
 def extract_findings(text: str) -> list[Finding]:

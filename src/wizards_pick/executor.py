@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import os
 import signal
 import subprocess
@@ -8,6 +7,10 @@ import threading
 import time
 
 from .models import CommandResult, utc_now
+
+
+class CommandStartError(Exception):
+    pass
 
 
 class CommandExecutor:
@@ -18,42 +21,48 @@ class CommandExecutor:
     def run(self, command: str) -> CommandResult:
         started_at = utc_now()
         collector = _OutputCollector(self.output_limit)
-        process = subprocess.Popen(
-            command,
-            shell=True,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            bufsize=0,
-            start_new_session=os.name == "posix",
-        )
-        readers = [
-            threading.Thread(target=_drain, args=(pipe, collector, stream), daemon=True)
-            for pipe, stream in ((process.stdout, "stdout"), (process.stderr, "stderr"))
-        ]
-        for reader in readers:
-            reader.start()
-
+        readers: list[threading.Thread] = []
         timed_out = interrupted = False
-        deadline = time.monotonic() + self.timeout
         try:
+            process = subprocess.Popen(
+                command,
+                shell=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                bufsize=0,
+                start_new_session=os.name == "posix",
+            )
+        except (OSError, ValueError) as exc:
+            raise CommandStartError(str(exc)) from exc
+        try:
+            deadline = time.monotonic() + self.timeout
+            for pipe, stream in ((process.stdout, "stdout"), (process.stderr, "stderr")):
+                reader = threading.Thread(
+                    target=_drain, args=(pipe, collector, stream), daemon=True
+                )
+                reader.start()
+                readers.append(reader)
             while process.poll() is None and not collector.limit_reached.wait(timeout=0.05):
                 if time.monotonic() >= deadline:
                     timed_out = True
                     break
         except KeyboardInterrupt:
             interrupted = True
-        if process.poll() is None:
-            _stop(process)
 
-        for reader in readers:
-            reader.join(timeout=0.2)
+        stopped = True
+        if process.poll() is None:
+            interrupted = _stop(process) or interrupted
+            stopped = _signal_tree(process, force=True) and process.poll() is not None
+        interrupted = _join(readers) or interrupted
         if any(reader.is_alive() for reader in readers):
-            _signal_tree(process, force=True)
-            for reader in readers:
-                reader.join(timeout=0.2)
+            stopped = _signal_tree(process, force=True)
+            interrupted = _join(readers) or interrupted
+            stopped = stopped and not any(reader.is_alive() for reader in readers)
 
         stdout, stderr = collector.text()
+        if not stopped:
+            stderr += "\n[Pick could not stop every process; the command may still be running]\n"
         return CommandResult(
             command=command,
             exit_code=None if timed_out or interrupted else process.returncode,
@@ -104,22 +113,38 @@ def _drain(pipe, collector: _OutputCollector, stream: str) -> None:
             collector.add(stream, chunk)
 
 
-def _stop(process: subprocess.Popen) -> None:
+def _join(readers: list[threading.Thread]) -> bool:
     try:
-        _signal_tree(process)
-        process.wait(timeout=1)
-    except subprocess.TimeoutExpired:
-        pass
-    finally:
-        _signal_tree(process, force=True)
-        process.wait()
+        for reader in readers:
+            reader.join(timeout=0.2)
+    except KeyboardInterrupt:
+        return True
+    return False
 
 
-def _signal_tree(process: subprocess.Popen, *, force: bool = False) -> None:
+def _stop(process: subprocess.Popen) -> bool:
+    interrupted = False
+    for force in (False, True):
+        _signal_tree(process, force=force)
+        try:
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+        except KeyboardInterrupt:
+            interrupted = True
+    return interrupted
+
+
+def _signal_tree(process: subprocess.Popen, *, force: bool = False) -> bool:
     if os.name == "posix":
-        with contextlib.suppress(ProcessLookupError):
+        try:
             os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return False
     elif force:
         process.kill()
     else:
         process.terminate()
+    return True

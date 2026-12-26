@@ -45,6 +45,8 @@ def test_continuation_completes_payload_and_is_bounded():
     assert extract_json_payloads(text)[0]["title"] == "XSS"
     assert len(opener.requests) == 2
     assert opener.requests[0]["max_tokens"] == opener.requests[1]["max_tokens"]
+    opener = Opener([frame('```json\n{"port": ', "length"), frame("22}\n```\nDone.", "stop")])
+    assert "".join(LLMClient(opener=opener).chat([])).endswith("Done.")
     opener = Opener([frame("x", "length")] * 3)
     with pytest.raises(LLMError, match="three requests"):
         list(LLMClient(opener=opener).chat([]))

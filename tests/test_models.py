@@ -76,8 +76,10 @@ def test_command_proposal_from_payload_filters_blanks_and_defaults():
     assert proposal.risk_level is RiskLevel.MEDIUM
 
 
-@pytest.mark.parametrize("commands", [5, {"run": "id"}, [{"run": "id"}], ["id", 5]])
-def test_command_proposal_rejects_commands_that_are_not_strings(commands):
+@pytest.mark.parametrize(
+    "commands", [5, {"run": "id"}, [{"run": "id"}], ["id", 5], ["echo \udcff"]]
+)
+def test_command_proposal_rejects_commands_that_are_not_utf8_text(commands):
     assert CommandProposal.from_payload({"commands": commands}).commands == []
 
 

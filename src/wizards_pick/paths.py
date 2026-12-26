@@ -13,7 +13,15 @@ def _env_int(name: str, default: int) -> int:
     return int(raw)
 
 
-DATA_DIR = Path(os.environ.get("WIZARDS_PICK_DATA_DIR") or ".wizards-pick").expanduser().resolve()
+def _data_dir() -> Path:
+    raw = os.environ.get("WIZARDS_PICK_DATA_DIR") or ".wizards-pick"
+    try:
+        return Path(raw).expanduser().resolve()
+    except (OSError, RuntimeError) as exc:
+        raise SystemExit(f"Cannot locate session data in {raw!r}: {exc}") from exc
+
+
+DATA_DIR = _data_dir()
 DB_PATH = DATA_DIR / "sessions.sqlite"
 REPORTS_DIR = DATA_DIR / "reports"
 

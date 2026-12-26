@@ -12,7 +12,7 @@ from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 
 from . import __version__
-from .executor import CommandExecutor
+from .executor import CommandExecutor, CommandStartError
 from .llm import (
     REPORTER_PROMPT,
     LLMClient,
@@ -254,7 +254,7 @@ def handle_command(
         summary = generate_executive_summary(storage, session, client)
         try:
             report_path = export_markdown(storage, session, destination, executive_summary=summary)
-        except OSError as exc:
+        except (OSError, RuntimeError) as exc:
             print_status("[red]Report not written:[/red]", str(exc))
             return False
         print_status("[green]Report exported to[/green]", str(report_path))
@@ -366,7 +366,9 @@ def process_model_response(
         )
         print_status("[green]Finding recorded:[/green]", finding.title)
 
-    proposal = extract_command_proposal(response)
+    proposal = extract_command_proposal(
+        response, unattended=session.mode == ExecutionMode.AUTOMATED
+    )
     if not proposal:
         return
 
@@ -397,7 +399,7 @@ def run_proposal(
         console.print(literal_panel(command, title="Executing", border_style="yellow"))
         try:
             result = executor.run(command)
-        except (OSError, ValueError) as exc:
+        except CommandStartError as exc:
             print_status("[red]Command could not start:[/red]", str(exc))
             return
         status = result.status

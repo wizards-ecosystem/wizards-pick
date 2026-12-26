@@ -49,10 +49,12 @@ def test_display_proposal_survives_hostile_fields(recording):
     assert "Command proposal" in recording.export_text()
 
 
-def test_display_proposal_shows_control_characters_instead_of_emitting_them(recording):
-    command = "echo safe\r\x1b[2K\u202e; echo hidden"
+def test_display_proposal_shows_hidden_characters(recording):
+    command = "echo safe\r\n\x1b[2K\u202e\u3164\u2800\ufe0f\U000e0100; echo hidden"
     render.display_proposal(CommandProposal.from_payload({"commands": [command]}))
-    assert r"echo safe\r\x1b[2K\u202e; echo hidden" in recording.export_text()
+    shown = recording.export_text()
+    assert "echo safe\\r" in shown
+    assert r"\x1b[2K\u202e\u3164\u2800\ufe0f\U000e0100; echo hidden" in shown
 
 
 def test_print_findings_survives_hostile_title(recording):

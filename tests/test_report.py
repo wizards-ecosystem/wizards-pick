@@ -82,7 +82,7 @@ def test_export_markdown_uses_safe_fences_and_private_mode(
     result = CommandResult(
         command="printf '```'",
         exit_code=0,
-        stdout="payload ``` closes a fixed fence",
+        stdout="payload ``` closes a fixed fence\x1b[2K",
         stderr="",
         started_at="t0",
         completed_at="t1",
@@ -93,6 +93,7 @@ def test_export_markdown_uses_safe_fences_and_private_mode(
     text = path.read_text(encoding="utf-8")
     assert "````bash" in text
     assert "````text" in text
+    assert r"fence\x1b[2K" in text
     if os.name == "posix":
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
 

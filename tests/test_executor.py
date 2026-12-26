@@ -69,6 +69,14 @@ def test_interrupt_stops_the_command_and_keeps_its_output():
     assert not _linux_process_is_running(int(result.stdout))
 
 
+def test_second_interrupt_keeps_the_result():
+    for delay in (0.5, 0.9):
+        threading.Timer(delay, os.kill, (os.getpid(), signal.SIGINT)).start()
+    result = CommandExecutor(timeout=20).run("trap '' TERM; echo kept; sleep 20")
+    assert result.status == "interrupted"
+    assert result.stdout == "kept\n"
+
+
 def test_detached_descendant_does_not_outlast_the_timeout():
     started = time.monotonic()
     result = CommandExecutor(timeout=1).run("setsid sleep 5 & echo started")

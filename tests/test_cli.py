@@ -3,11 +3,13 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from dataclasses import replace
 
 import pytest
 
 from wizards_pick import __version__, cli
 from wizards_pick.executor import CommandExecutor
+from wizards_pick.llm import LLMClient
 from wizards_pick.models import CommandResult, ExecutionMode, Scope
 from wizards_pick.storage import Storage
 
@@ -33,12 +35,40 @@ def test_automated_mode_executes_model_proposal(storage: Storage, monkeypatch):
     session = storage.create_session("automated", ExecutionMode.AUTOMATED, Scope())
     executor = _RecordingExecutor()
     monkeypatch.setattr(cli, "display_proposal", lambda proposal: None)
-    response = '{"type":"command_proposal","commands":["printf ok"]}'
+    response = '```json\n{"type":"command_proposal","commands":["printf ok"]}\n```'
 
     cli.process_model_response(storage, session, executor, response)
 
     assert executor.commands == ["printf ok"]
     assert storage.list_command_runs(session.id)[0]["status"] == "exit_0"
+
+
+def test_interrupted_command_is_recorded_and_stops_the_rest(storage: Storage, monkeypatch):
+    session = storage.create_session("interrupt", ExecutionMode.AUTOMATED, Scope())
+    executor = _RecordingExecutor()
+    run = executor.run
+    monkeypatch.setattr(executor, "run", lambda command: replace(run(command), interrupted=True))
+    response = '```json\n{"type":"command_proposal","commands":["first","second"]}\n```'
+
+    cli.process_model_response(storage, session, executor, response)
+
+    assert executor.commands == ["first"]
+    assert [run["status"] for run in storage.list_command_runs(session.id)] == ["interrupted"]
+
+
+def test_command_pick_may_not_signal_is_recorded_as_possibly_running(storage: Storage, monkeypatch):
+    def deny(pid: int, signum: int) -> None:
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "killpg", deny)
+    session = storage.create_session("privileged", ExecutionMode.MANUAL, Scope())
+    executor = CommandExecutor(timeout=1)
+
+    cli.handle_command("/exec sleep 5", storage, session, executor, LLMClient())
+
+    run = storage.list_command_runs(session.id)[0]
+    assert run["status"] == "timeout"
+    assert "may still be running" in run["result"]["stderr"]
 
 
 def test_report_slug_cannot_escape_report_directory():
@@ -89,7 +119,7 @@ def test_input_ending_during_setup_is_reported(tmp_path):
 
 def test_session_survives_unwritable_report_and_resumes(tmp_path):
     Storage(tmp_path / "sessions.sqlite").create_session("a[/b]", ExecutionMode.MANUAL, Scope())
-    result = _run_pick(tmp_path, "y\n/report /\n/timeout\n/exit\n")
+    result = _run_pick(tmp_path, "y\n/report /\n/report ~nosuchuser/r.md\n/timeout\n/exit\n")
     assert result.returncode == 0
-    assert "Report not written" in result.stdout
+    assert result.stdout.count("Report not written") == 2
     assert "Current command timeout" in result.stdout

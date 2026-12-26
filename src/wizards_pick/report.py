@@ -89,7 +89,7 @@ def export_markdown(
                 part.strip()
                 for part in (result.get("stdout", ""), result.get("stderr", ""))
                 if part.strip()
-            ).strip()
+            ).replace("\r\n", "\n")
             if output:
                 lines.extend(
                     ["Output excerpt:", "", *_code_block(excerpt(output, 4000), "text"), ""]

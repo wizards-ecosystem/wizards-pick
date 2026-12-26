@@ -5,6 +5,8 @@ import os
 import subprocess
 import sys
 
+import pytest
+
 
 def test_project_data_dir_defaults_to_current_working_directory(tmp_path) -> None:
     env = os.environ.copy()
@@ -84,13 +86,20 @@ def test_response_reserve_cannot_exceed_context_window() -> None:
     assert result.stdout.strip() == "99"
 
 
-def test_invalid_number_setting_is_reported() -> None:
+@pytest.mark.parametrize(
+    ("name", "value", "message"),
+    [
+        ("WIZARDS_PICK_CONTEXT_TOKENS", "32k", "must be a positive integer"),
+        ("WIZARDS_PICK_DATA_DIR", "~nosuchuser/x", "Cannot locate session data"),
+    ],
+)
+def test_invalid_setting_is_reported(name: str, value: str, message: str) -> None:
     result = subprocess.run(
         [sys.executable, "-m", "wizards_pick", "--version"],
         capture_output=True,
-        env={**os.environ, "WIZARDS_PICK_CONTEXT_TOKENS": "32k"},
+        env={**os.environ, name: value},
         text=True,
     )
     assert result.returncode == 1
-    assert "WIZARDS_PICK_CONTEXT_TOKENS must be a positive integer" in result.stderr
+    assert message in result.stderr
     assert "Traceback" not in result.stderr
